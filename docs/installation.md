@@ -55,7 +55,7 @@ before changing any other settings. Only use files from [Opah's releases][releas
 
 ## Choose your connections
 
-![Choose services offers Frigate, Home Assistant or Both, with a choice of which to connect first](screenshots/28-guided-setup.png)
+![Choose services offers Frigate, Home Assistant and Both, with focus on Frigate](screenshots/28-guided-setup.png)
 
 On **Choose services**, select **Frigate**, **Home Assistant** or **Both**.
 With **Both**, use **First connection** to choose which service to set up
@@ -130,6 +130,9 @@ return to your usual signed-in connection. If sign-in fails, check the account i
 | Left edge of the grid | **Left** | Open the menu for **Activity**, **Clips** and **Settings** |
 | Video with controls hidden | **OK** | Show playback controls. Choose **30 seconds earlier** to replay a recent moment if Frigate recorded it. |
 | Standard playback | **Back** | Hide visible controls. Press again with the controls hidden to leave. |
+
+To open a camera straight from the TV’s Home screen, [give it a remote
+button or automation shortcut](screenshots.md#open-a-camera-by-link).
 
 [Explore the TV screens](screenshots.md) · [Using another live connection](compatibility.md#another-live-connection)
 

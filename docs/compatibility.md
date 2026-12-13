@@ -16,6 +16,7 @@ a separate connection and needs a video format your TV can play.
 | A recording is missing | [Activity and History](#activity-playback) · [Saved clips](#clips-and-incidents) |
 | Search is unavailable or misses an event | [Check Search](#activity-search) |
 | Alerts don’t arrive or the TV goes to sleep | [TV alerts and Monitor](#tv-alerts-and-monitor-mode) |
+| Too many camera alerts interrupt your show | [Choose which camera alerts reach the TV](#choose-which-camera-alerts-reach-the-tv) |
 
 ## Camera previews and connection problems
 
@@ -135,8 +136,8 @@ off stops an automatic attempt. Access, privacy and certificate checks still app
 
 ## Audio and live controls
 
-Press **OK** once to show hidden controls. Move to an icon to read its label.
-Press **OK** again to use it. Look under **More playback actions** if needed.
+Press **OK** once to show hidden controls. Move along the row to read each
+icon’s label. Press **OK** again to use the action you want.
 
 - **Silent camera.** Choose **Turn on audio**. For future sessions, check
   **Settings → Cameras & playback → Start live video muted**. A saved video-only
@@ -229,10 +230,9 @@ Losing access to the starting camera clears the similarity search.
 3. If the sample fails, check **Android notification settings**. On Android
    13 and newer, allow notifications. Check whether Android has blocked a
    Frigate notification channel.
-4. If the sample works, check **Frigate alerts → Which activity** and
-   **Customize Frigate alerts → Activity** for camera filters. Look under
-   **Schedule** for quiet times and snoozes. Some TVs delay background alerts
-   after restarting. [Troubleshoot Home Assistant messages](home-assistant.md#if-messages-do-not-appear)
+4. If the sample works, check [which activity and hours you chose](#choose-which-camera-alerts-reach-the-tv).
+   An active snooze can silence an otherwise matching alert. Some TVs delay
+   background alerts after restarting. [Troubleshoot Home Assistant messages](home-assistant.md#if-messages-do-not-appear)
 
 **Monitor shows still pictures.** In **Calm**, that’s expected between alerts.
 Monitor brings one camera live at a time. Sound starts off. For several
@@ -244,12 +244,41 @@ press **OK** on it so it reads **Stay awake** for this session.
 **Timer** controls when Monitor exits. It cycles through **Never**,
 30, 60 and 120 minutes. The TV’s own power settings can still put it in standby.
 
+### Choose which camera alerts reach the TV
+
+Want a notification when a person reaches the front entry during the evening?
+
+1. Open **Settings → Notifications → Frigate alerts**. Under **Which activity**,
+   choose **Custom**, then open **Customize Frigate alerts → Activity**.
+2. Choose **Important alerts**, **Detections**, or both. Under **Cameras**,
+   select your entry camera. Under **Object labels**, select **Person**.
+   Labels appear after the TV has seen them in recent activity.
+   A notification has to match the camera, object and activity level you selected.
+3. Open **Schedule → Custom daily time**. Set the hours when you **want to
+   receive** these alerts, such as 6 PM to 10 PM. Choose **Always** to receive
+   matching alerts throughout the day.
+
+The **Activity** tab offers zones, recognized identities and license plates
+when the TV has seen those details. You can also limit alerts to a Frigate
+Mode. An **AI threat level** filter needs Frigate AI review summaries.
+
+For a one-time break from camera alerts, find **Snooze** on the **Schedule** tab and
+choose **15 minutes**, **1 hour** or **Until tomorrow**. With a Frigate Mode
+active, you can choose **Until mode changes**. **Clear snooze** resumes camera
+alerts early. [Pause both camera alerts and Home Assistant messages](screenshots.md#optional-tv-notifications)
+
 ## Reading and navigating the interface
 
-In **Settings**, press **Right** to enter a category. Under **Appearance**, try
-**High contrast**, **Reduce motion** or **Reduce transparency**. You can choose
-System, Dark, Light or Custom colors. The TV’s text size also affects Opah.
-Use **Up** and **Down** to scroll and **Back** to close a dialog or go back.
+In **Settings**, press **Right** to enter a category. Use **Up** and **Down**
+to scroll and **Back** to leave a page or close a dialog. Under **Appearance**, try
+**High contrast**, **Reduce motion** or **Reduce transparency**. The TV’s text
+size also affects Opah.
+
+Choose **System**, **Dark** or **Light** for a ready-made theme. For your
+own colors, choose **Customize theme** and select a palette. Under
+**Fine-tune colors**, press **Left** or **Right** to adjust the accent or
+background. The preview shows your choice. If you switch themes later,
+**Use saved custom theme** brings your colors back.
 
 ## Network setup
 

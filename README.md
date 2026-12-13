@@ -80,14 +80,12 @@ it back and returns to live video automatically.
 moment from **Activity**, choose **Save recording**. Frigate saves it on
 your server. Open [Clips](docs/screenshots.md#clips) to replay it.
 
-<details>
-<summary>Can I give a camera its own remote button?</summary>
+### Open a camera from a remote button or automation
 
-If your button-mapping app can open links, assign a spare button to
-`opah://live/driveway`. Replace `driveway` with the exact camera name
-in Frigate. Opah needs a saved connection and access to that camera.
-
-</details>
+If your TV’s button mapper or home automation app can open a link on the TV,
+give it `opah://live/entry` to open the camera whose Frigate ID is `entry`.
+One press from the TV’s Home screen takes you straight to its live picture.
+[Find your camera ID and set up the shortcut](docs/screenshots.md#open-a-camera-by-link).
 
 ## While you’re watching TV
 
@@ -133,12 +131,12 @@ another reminder. Message details and buttons are off by default.
   a grid of still previews. When Frigate raises an alert, Opah switches to
   live video from that camera, then returns to the grid.
 - **Start with your favorite view.** In **Settings → Cameras & playback**,
-  choose **Open Opah to** and pick a camera or saved view.
+  choose **Open Opah to** and pick a camera, a saved view or **Last viewed**.
 
 ## Help and updates
 
-- **Can’t connect?** Open **Settings → Connections → Check setup** or
-  follow the [connection guide](docs/installation.md#connect-to-frigate).
+- **First sign-in failed?** Follow the [connection guide](docs/installation.md#connect-to-frigate).
+  If a saved connection stopped working, open **Settings → Connections → Check setup**.
 - **Previews work but live video won’t play?** Start with
   [Check camera compatibility](docs/compatibility.md#camera-video-formats).
 - **Ready to update?** Open **Settings → About & updates**.

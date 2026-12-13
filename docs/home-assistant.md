@@ -74,7 +74,7 @@ message details** first. Pictures and buttons each have their own switch.
 Both start off.
 
 <p align="center">
-  <img src="screenshots/35-home-assistant-message.png" width="640" alt="Sample laundry alert with Got it and Remind me later buttons over a TV show">
+  <img src="screenshots/35-home-assistant-message.png" width="640" alt="A Laundry message reads The washing is finished and offers Got it and Remind me later">
 </p>
 
 <details>
