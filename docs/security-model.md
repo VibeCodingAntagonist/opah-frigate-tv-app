@@ -1,247 +1,237 @@
 # Privacy and security
 
-This page explains what Opah saves, how it communicates with Frigate, and what
-you can do to keep the connections safe.
+**Opah 0.7.4** · [Lock a camera](#lock-a-camera-on-this-tv) · [Limit alerts](#alerts-notification-pause-and-guided-setup) · [Protect Home Assistant buttons](#home-assistant-notifications) · [Remove a connection](#remove-a-connection) · [What Opah saves](#information-kept-on-the-tv)
 
 ## In everyday terms
 
-- Your Frigate username, password, and saved sign-in are encrypted on the
-  device.
-- Opah connects directly from the TV to the Frigate addresses you provide. It
-  does not send your camera data through an Opah cloud service.
-- Opah contacts the official GitHub release service to check for updates. It
-  does not send camera images, recordings, or Frigate sign-in information to
-  GitHub.
-- Opah does not create its own camera recording archive.
-- The Diagnostic data page is designed to leave out passwords, private addresses,
-  camera images, and detailed server responses.
-- Signing out removes the saved sign-in. Choosing **Forget server** also removes
-  the saved server information and its local briefing progress.
-- A local PIN can protect selected app areas, actions, and private cameras on a
-  shared TV. It adds protection on the TV but does not replace Frigate account
-  permissions.
-- **Settings** > **Connections** uses the Settings PIN protection, including before a
-  Frigate server is connected. The first Home Assistant sign-in is available
-  with Settings locked. Guest Mode and unavailable privacy or credential
-  storage still block setup, and managing an existing connection follows the
-  Settings lock.
+Want everyone to see the driveway but keep the nursery private?
+Decide what the living room TV should be able to show.
 
-## Information kept on the TV
+- **Driveway only.** Give the TV its own [Frigate account](https://docs.frigate.video/configuration/authentication/)
+  with a custom role limited to the driveway. Frigate’s standard *viewer*
+  role can see every camera.
+- **Both cameras, with a PIN for the nursery.** Give the TV’s account
+  access to both. Then lock the nursery in Opah.
 
-Opah keeps only the information needed to remember your preferences and connect
-to Frigate:
+### Lock a camera on this TV
 
-- the server connection settings;
-- display and playback preferences, including saved camera groups;
-- alert choices, snoozes, and notification history needed to prevent repeated
-  alerts;
-- successful camera playback choices, stored under opaque local identifiers;
-- local PIN verification and lockout records, never the PIN itself;
-- bounded briefing activity IDs and acknowledgement progress, without preview
-  images or recordings;
-- the current signed-in session; and
-- your username and password if automatic sign-in is enabled.
+1. Open **Settings → Privacy → Create PIN**. Enter 4 to 8 digits and repeat
+   them. Avoid repeated digits and simple sequences. If you already have a
+   PIN, open **Settings → Privacy** and continue below.
+2. Under **Protected areas**, turn on **Private cameras**. Choose
+   **Unlock to edit** first if the switches are dimmed. Consider turning on
+   **Settings** too.
+3. Go back to **Privacy → Private cameras**. Select the nursery camera.
+4. Go back to **Privacy → Manage PIN → Lock now**. Return to **Cameras**.
+   You should see the driveway and no nursery preview.
 
-Camera previews are held temporarily while they are displayed. Opah does not
-keep a separate long-term copy of Frigate recordings. Recordings saved through
-Opah remain on the Frigate server.
+**Still visible?** Check both switches in steps 2 and 3.
+**Hide from Cameras** only tidies the grid. Anyone using the remote
+can restore that tile.
 
-Notification preview images are temporary and are removed when an alert is
-dismissed, expires, or its privacy scope changes. Text-only alerts do not fetch
-a preview. Opah's background awareness connection goes directly from the TV to
-the signed-in Frigate server; there is no Opah notification relay.
+**To watch again**, open **Settings** and enter your PIN. If Settings
+opens without asking, choose **Privacy → Manage PIN → Unlock to edit**.
+This also restores saved views hidden because they include a locked camera.
 
-Opah remembers the latest official release information so it does not need to
-check GitHub every time it opens. An update APK is downloaded only after you
-choose to download it. Opah verifies the file before asking Android to open the
-installer.
+### What else can I lock?
 
-Frigate pop-ups remain passive unless you enable **Interactive Frigate alerts**.
-Interactive pop-ups require a deliberate selection before an action can run.
-Queued pop-ups recheck the current account, camera permissions, notification
-rules, and local privacy before appearing. Opening footage and snoozing also
-check current access; an earlier notification cannot unlock a private camera.
-Changing privacy or losing access removes affected pop-ups and their actions.
-Home Assistant messages remain passive unless their separate automation-button
-option is enabled. Frigate pop-up settings do not enable Home Assistant actions.
+**Create PIN** starts with no protected areas selected. If you chose
+**Protect settings with a PIN** during guided setup, **Settings** is
+already selected. Review **Settings → Privacy → Protected areas**.
+
+| To protect this activity | Turn on |
+| --- | --- |
+| Changing settings or managing saved connections | **Settings** |
+| Browsing past activity and recordings | **Activity, history, and search** |
+| Opening saved clips or incidents | **Clips and incidents** |
+| Changing a Frigate mode or saving a recording | **Administrative changes** |
+| Deleting a saved view or forgetting a server | **Delete and destructive actions** |
+| Responding to a Home Assistant message | **Require PIN for Home Assistant buttons** |
+
+Unlocking one area normally opens the others for a short time. Home
+Assistant buttons have their own [PIN check](#home-assistant-notifications).
+Use **Lock now** before handing over the remote. Opah also relocks when
+it goes into the background. The PIN applies only to Opah on this TV.
+Anyone in the room can still see or photograph what’s on the screen.
+
+**Want to remove the PIN?** Choose **Privacy → Manage PIN → Remove PIN**
+and confirm with the current PIN. This removes all Opah PIN locks.
+If you get the PIN wrong repeatedly, you’ll need to wait before trying again.
+
+## Alerts, notification pause, and guided setup
+
+**Have company?** In **Settings → Notifications → Pause all notifications**,
+choose **15 minutes** or **1 hour**. This clears visible Frigate alerts
+and Home Assistant messages, including their buttons. Recordings and
+automations continue. Choose **Resume notifications** to finish early.
+Opah skips messages from the pause when it resumes.
+
+**Want fewer details while watching a show?** Under **Settings → Notifications**,
+open **Frigate alerts → Customize Frigate alerts → Preview**.
+
+- **Text only** skips the picture. People in the room can still read the alert.
+- **Blurred photo** obscures the picture on the TV. **Photo and details**
+  shows the full preview when access allows it.
+- Turn on **Interactive Frigate alerts** to use the remote on a pop-up.
+  This starts off. To play a clip in the pop-up, also select **Photo and
+  details** and turn on **Recording previews in alerts**. Opah skips
+  the preview if viewing the recording would require a PIN.
+
+**TV pop-ups → Display time → Off** still allows Android notifications.
+To stop one source, turn off **TV alerts** under **Frigate alerts** or
+**Receive notifications** under **Home Assistant messages**.
+
+During [guided setup](installation.md), choose **Apply choices** to enable
+the notifications you selected. A sample pop-up uses fictional text.
+For a [Home Assistant delivery check](home-assistant.md#send-a-message),
+use **Settings → Connections → Check setup**.
 
 ## Home Assistant notifications
 
-Home Assistant is an optional, separate connection. Sign in on the Home
-Assistant page shown by Opah. Opah saves the resulting sign-in tokens, server
-address, TV name, and device registration in a separate encrypted store on the
-TV. It does not save your Home Assistant password. These saved tokens are
-excluded from backups and device transfers.
+Even with Settings locked, you can choose **Set up Home Assistant**
+for the first sign-in. The Settings lock then protects that connection.
 
-Opah connects directly to your Home Assistant server to receive messages. It
-does not use an Opah notification relay, send location updates, or copy Frigate
-credentials into Home Assistant. Signing out of Frigate does not disconnect
-Home Assistant; manage each connection in **Settings** > **Connections**.
+Under **Settings → Notifications → Home Assistant messages**, leave
+**Show message details** off for a generic notice. Turning it on allows
+people in the room to read the title and message. **Show pictures** and
+**Allow automation buttons** each need a separate choice.
 
-Message details start hidden. Enabling **Show message details** allows titles
-and text on the TV, subject to Opah's notification privacy settings. Guest mode
-keeps Home Assistant message details hidden. Turning notifications off clears
-Home Assistant notices without clearing Frigate alerts.
+- **Pictures follow the TV’s preview privacy.** A new Home Assistant-only
+  setup can stay [text-only even with pictures enabled](home-assistant.md#pictures-and-buttons).
+  Restricted camera access, private cameras or PIN protection for camera
+  or recording areas can keep pictures hidden. These limits apply even
+  when a message names a camera you can see.
+- **Buttons can change things in your home.** To protect every request,
+  turn on **Settings → Privacy → Protected areas → Require PIN for Home
+  Assistant buttons**. With it off, individual buttons can still require
+  a PIN. Opah hides those buttons if you haven’t set a PIN.
+- Check the action before choosing **Send request**. A PIN entered here
+  applies only to this request. Closing the pop-up cannot undo a request
+  Home Assistant already received.
 
-Image previews require their own opt-in and permitted preview privacy. Opah
-fetches only bounded PNG or JPEG attachments from supported routes at the
-configured Home Assistant origin, without redirects or disk caching. Guest
-mode, restricted camera access, private cameras, protected media areas, and
-recognition restrictions suppress unclassified pictures. A message's camera
-label cannot bypass those checks.
+If the result is uncertain, check Home Assistant before trying again.
+Opah sends at most one response per message and never retries it
+automatically. [Try a message with a reminder button](home-assistant.md#pictures-and-buttons).
 
-Automation buttons require a separate opt-in. The **Require PIN for Home
-Assistant buttons** setting protects every button. With it off, Home
-Assistant can request a PIN for an individual button. When there is no local
-PIN, buttons that require one are unavailable. Guest Mode disables automation
-buttons. Verifying a PIN from the request screen authorizes that request without
-unlocking other protected areas. Only an explicit confirmation can send a
-callback. Each button is bound to its originating registration and an
-in-memory, expiring ticket. Replacement, clearing, disconnection, or privacy
-revocation invalidates it. A notification can submit only one callback,
-including when the network result is uncertain. Opah never automatically
-retries or queues requests. Supported callbacks send a notification action
-event; they cannot supply arbitrary event types, Android intents, service
-calls, or external URLs.
+## Remove a connection
 
-Messages, pictures, and callback tickets are bounded and temporary, with a
-maximum lifetime of five minutes. Privacy changes cancel pending image loads
-and callback requests. A request already received by Home Assistant cannot be
-withdrawn by closing the TV pop-up.
+Open **Settings → Connections**. Signing out of Frigate leaves Home
+Assistant connected.
 
-Use HTTPS when possible. Opah allows HTTP only for local addresses and asks you
-to confirm before opening an unencrypted sign-in. Never expose an unencrypted
-Home Assistant sign-in to the internet.
+| Choose | What changes on the TV |
+| --- | --- |
+| **Frigate → Sign out** | Clears the session and saved password. Keeps the server address, username and live video settings. |
+| **Frigate → Forget this server** | Also removes the Frigate connection details and clears local highlights progress for that server. Recordings stay on Frigate. |
+| **Home Assistant → Disconnect** | Stops messages and removes the saved Home Assistant sign-in. Opah also asks Home Assistant to revoke it. |
 
-**Disconnect** removes Home Assistant credentials from the TV and attempts to
-revoke that sign-in on the server. If the server is unavailable, remove Opah's
-refresh token from your Home Assistant profile's **Security** page when you
-can reach it. You can also remove the old Mobile App device in Home Assistant.
+**Giving away the TV?** Forget the Frigate server, disconnect Home
+Assistant and [remove Opah](installation.md#remove-opah). Signing out alone
+can leave a server that requires no login available when Opah reopens.
+If Home Assistant was offline or you no longer have the TV, delete the TV’s
+refresh token under [User profile → Security](https://www.home-assistant.io/docs/authentication/#managing-account-access)
+in Home Assistant.
+
+## Information kept on the TV
+
+Opah connects directly to the servers you choose. Camera video and
+notifications travel without an Opah cloud relay.
+
+| Information | How Opah handles it |
+| --- | --- |
+| Frigate connection | Opah saves the username, address and live video settings in app preferences. It encrypts the password and session separately for automatic sign-in. |
+| Home Assistant connection | Opah keeps a TV identifier and encrypts the address, TV name, registration and sign-in tokens. It never saves your Home Assistant password. |
+| PIN | Opah stores a way to check the PIN and records failed attempts. It never saves the digits themselves. |
+| Video and pictures | Camera and activity previews use memory. **Save recording** keeps the clip on Frigate. **Share snapshot** and **Share recording** put a JPEG or MP4 in Opah’s cache on the TV. The receiving app can keep its own copy. |
+| Viewing and alerts | Opah remembers views, favorites, playback choices, alert rules, snoozes, highlights progress and enough alert history to avoid repeats. |
+| Setup and updates | Opah remembers setup steps, service choices and the latest release information. An update downloads only when you choose it. |
+
+[Update checks](installation.md#update-opah) contact GitHub. Opah keeps
+Frigate credentials, camera images and recordings out of these requests.
 
 ## Keeping the connection safe
 
+Use the usual `https://` sign-in address for each service. If the TV
+reports a certificate problem, check the address and certificate before
+continuing. **HTTP leaves sign-in information unencrypted.** Opah requires
+confirmation for a local HTTP sign-in to Home Assistant.
+
+**Keep live video on a trusted network.** The usual live feed uses a
+separate [RTSP connection](https://docs.frigate.video/configuration/restream/).
+That feed is unencrypted even when you sign in over HTTPS. Never expose
+the live video port or Frigate’s internal service to the internet.
+
+**Connect without signing in** is for existing private connections that
+already allow access without a login. Frigate’s internal port `5000`
+selects this option automatically. It gives unrestricted access without
+account permissions. A local PIN can limit what Opah displays on one TV.
+It cannot secure that network address. [Connect using a Frigate account](installation.md#connect-to-frigate).
+
 ### Another live connection
 
-**Play using another connection** uses your configured Frigate server for one
-live-camera session. Authenticated HTTPS keeps the signed-in account and the
-TV's normal certificate and hostname checks. Redirects and arbitrary video
-addresses are rejected. Opah does not create server streams or change Frigate's
-configuration to make a camera play.
+**Play using another connection** uses the saved Frigate address for
+one camera session. With authenticated HTTPS, it keeps your account and
+the TV’s certificate checks. With a supported private HTTP connection
+without a login, video remains unencrypted and Opah sends no saved
+password or cookies on that route.
 
-Opah checks the selected camera and stream against fresh server access
-and local PIN and privacy rules before opening, retrying, changing the
-stream, or resuming. Access is checked again while playing. Observed permission
-loss, a failed access check, or expired access information stops playback and
-discards queued video. Server-side permission changes are detected through
-periodic checks rather than instant notification.
+Opah checks camera access before playback and periodically while playing.
+A change on the server can take time to reach the TV. Playback stops if
+the check fails or access is lost. **Home** stops this connection.
+Returning requires a fresh check.
 
-Back leaves this playback; Home stops its connection and releases video and
-audio. Returning from Home requires a new connection and access check. Video
-bytes are held only in bounded memory for playback, with no persistent video
-cache, downloaded recording, or raw response logging from this live session.
-This manual choice does not enable a background camera service or save a new
-connection preference.
-
-An existing no-login HTTP connection on port `5000` can also use this path on
-a trusted private network. It is unencrypted and does not apply account camera
-restrictions. Opah keeps this path separate from authenticated sessions, sends
-no saved password or cookies on it, and requires a checked private destination.
-Local PIN and private-camera protection still apply. Use authenticated HTTPS
-when possible and never expose the internal service to the internet.
-
-**Try another connection automatically** is a separate setting for the saved
-server. It is off by default and resets when you change that connection.
-Automatic attempts use the same stream and checks, stop when access changes,
-and do not save the other connection as a permanent playback choice. There is
-no switch from an authenticated profile to a no-login profile to get around
-an access or certificate failure.
-
-This feature requires Frigate 0.18.2 or a compatible later stable 0.18 release.
-See [compatibility](compatibility.md#another-live-connection) for requirements,
-and [Frigate's authentication guidance](https://docs.frigate.video/configuration/authentication/)
-for its account and internal-service behavior.
-
-### Alerts, notification pause, and guided setup
-
-Inline Frigate recording previews require separate opt-in, interactive alerts,
-full notification pictures, and permission to open the recording. An alert
-picture never grants playback access. Guest mode and a required PIN unlock
-keep inline playback unavailable. Opening the recording in Opah uses the
-normal authorization and PIN checks again.
-
-Only an explicit remote action starts a preview. There is one preview at a
-time, muted initially, with no persistent video cache. Back, timeout, pause,
-permission loss, and privacy changes release its video and audio resources.
-The original alert's one-minute maximum still applies. Recording requests stay
-with the configured server, and redirects are rejected.
-
-The shared notification pause hides both sources, removes visible alerts and
-automation buttons, and prevents old activity from reappearing after resume.
-It does not change camera access, privacy choices, service opt-ins, recordings,
-or Home Assistant automations. The controls use the existing Settings PIN and
-guest restrictions, including on TVs that use only Home Assistant.
-
-Only local timing information is saved for the pause, with no notification
-text, media, server addresses, or credentials. It is excluded from backup and
-device transfer. Unreadable pause settings keep presentation paused until an
-authorized user resumes it. Resuming still requires all normal privacy and
-permission checks before new notifications can appear.
-
-Guided setup preserves the same Settings PIN and guest-mode restrictions,
-including before a Frigate connection exists. Notification choices require an
-explicit **Apply choices**; resuming setup or returning from Android permission
-settings does not enable a service. Existing privacy choices stay in place
-unless you explicitly change them.
-
-Unfinished form entries stay in memory while the guide is open. The password
-is cleared when the guide closes. Saved setup progress contains only service
-choices, notification choices, and the current step; it contains no addresses,
-passwords, tokens, or connection-test results and is excluded from backup and
-device transfer. Successful sign-ins use the existing protected credential
-stores.
-
-Connection checks do not discover new servers or send data to an outside test
-service. A Frigate credential check uses a temporary session separate from the
-saved connection. Home Assistant delivery checks use a short-lived test message
-kept only in memory, tied to the current TV registration and cleared when the
-connection stops. Previews use fictional text and never count as delivery.
-
-- Use a secure `https://` Frigate address when one is available.
-- Keep Frigate's live-video service inside a trusted home or business network.
-- Do not expose the live-video port directly to the internet just to use Opah.
-- Keep the TV and Frigate server updated and limit physical access to them.
-- A modified or rooted TV may be able to bypass normal Android protections.
-
-Frigate decides which cameras an account may use. Opah also filters information
-to the cameras available to the signed-in account, but it cannot protect against
-a compromised Frigate server.
-
-Use a dedicated restricted Frigate account on a shared TV when possible. Opah's
-local PIN cannot hide information that the Frigate account or another app on
-the TV already exposes.
+**Try another connection automatically** is off by default and resets
+when you change the saved connection. It applies the same checks and
+cannot switch a signed-in account to anonymous access.
+[Check the requirements for Frigate 0.18.2 and later compatible 0.18 releases](compatibility.md#another-live-connection).
 
 ## Technical details for security reviewers
 
-This section is optional and is intended for developers and security reviewers.
+<details>
+<summary>How Opah stores credentials, checks access and handles temporary data</summary>
 
-- Saved credentials and sessions use Android Keystore-backed AES-256-GCM
-  encryption and are excluded from Android backup.
-- The local PIN uses a salted, deliberately slow verifier protected by Android
-  Keystore material. Failed attempts use a persisted lockout delay.
-- Structured alert, playback, and briefing records use Room transactions.
-  Profile, camera, authorization, and audience keys are locally keyed opaque
-  digests rather than raw private URLs.
-- Every notification, Monitor, briefing, deep-link, and playback action checks
-  current Frigate camera authorization and local privacy again before use.
-- Local briefing dismissal changes only Opah's bounded acknowledgement state;
-  it does not mark the item reviewed in Frigate.
-- Web requests reject redirects so a password or signed-in session is not
-  automatically resent to a different address.
-- Secure connections use Android's normal certificate and hostname checks.
-- Diagnostics use safe error categories rather than raw responses, cookies,
-  addresses, or stack traces.
-- Before opening a downloaded update, Opah checks its Android package, version,
-  publisher identity, and checksum.
+- **Storage.** Frigate password and session records, the Home Assistant
+  session and the PIN record use AES-256-GCM with keys managed by
+  [Android Keystore](https://developer.android.com/privacy-and-security/keystore).
+  The PIN verifier uses salted PBKDF2. Retry delays persist across restarts.
+  Opah checks for five minutes of inactivity when validating a temporary
+  unlock. Use **Lock now** if you’re leaving the screen in view.
+- **Backup.** Opah disables Android backup and explicitly excludes its
+  Frigate session, Home Assistant session, guided setup, pause settings,
+  preference data stores and databases from cloud backup and device transfer
+  in its [Android data extraction rules](../app/src/main/res/xml/data_extraction_rules.xml).
+- **Local records.** Alert, playback and highlights records use Room.
+  Locally keyed identifiers associate records with the relevant account and
+  cameras. Choosing **Dismiss this summary** in **Highlights** leaves
+  review status in Frigate unchanged. A notification pause stores
+  timing information only. If those settings become unreadable,
+  notifications stay paused until you resume them.
+- **Setup.** Saved progress excludes form credentials and test results.
+  A Frigate credential check uses a temporary session. Home Assistant’s
+  delivery check is tied to the current TV registration. Neither requires
+  a third-party testing service.
+- **Playback and alerts.** Frigate API requests and the alternate live
+  connection reject redirects. Opah checks the chosen stream before opening,
+  retrying, switching or resuming it. The app never creates a server stream
+  to make a camera play. Opah rechecks queued alerts against access
+  and privacy rules before display. Inline recording previews start muted,
+  share the original alert’s one-minute limit and use no persistent video
+  cache. A pause or loss of access ends the preview. The alternate live
+  connection also buffers video in memory and accepts only streams
+  associated with the selected camera.
+- **Home Assistant.** Opah accepts size-limited JPEG and PNG previews only
+  from supported paths on the saved server, without redirects or disk
+  caching. Notices and their action permissions expire within five minutes.
+  Replacement, disconnection or a privacy change can invalidate them sooner.
+  Buttons submit a notification action event using the original registration.
+  They cannot supply arbitrary service calls or external URLs.
+- **Updates.** Before handing an in-app update to Android, Opah checks the
+  SHA-256 checksum, package name, version and signing identity.
 
-No application can prevent someone from photographing the television, using an
-HDMI capture device, or taking an Android screenshot when the device allows it.
+</details>
+
+[Report a security problem privately](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/security/advisories/new).
+**Playback diagnostics** can show camera names and identifiers. Copy only
+what you need, such as the video format and resolution. Keep passwords,
+server addresses, camera names, images and raw logs out of public issues.
+
+[Back to Opah](../README.md) · [Connection help](installation.md#connect-to-frigate) · [Home Assistant setup](home-assistant.md#connect-your-tv)

@@ -1,191 +1,247 @@
 # Install Opah on Android TV or Google TV
 
-Opah is currently installed from GitHub rather than Google Play. The download
-is an APK, which is simply an Android installation file.
+**Opah 0.7.4** · [Get the APK](#download-the-correct-file) · [Watch cameras](#connect-to-frigate) · [Use Home Assistant](home-assistant.md#connect-your-tv) · [Update an existing TV](#update-opah)
+
+On the TV, enter **`3189576`** in **Downloader by AFTVnews**. On a phone
+or computer, [download the APK from GitHub][apk]. Choose whichever is easier.
 
 ## Before you begin
 
-You need:
+You'll need **Android TV or Google TV running Android 7.0 or newer**.
+The TV needs to reach the service you want to use.
 
-- an Android TV or Google TV running Android 7.0 or newer;
-- a Frigate server, Home Assistant server, or both that the TV can reach;
-- a username and password for an authenticated Frigate connection; and
-- a way to send the downloaded APK to the TV, such as a USB drive or a trusted
-  file-transfer app.
+| What do you want on the TV? | Have this ready |
+| --- | --- |
+| Live cameras, recordings or camera alerts | A working [Frigate](https://frigate.video/) setup, its web address and your login |
+| Messages from your home automations | Your [Home Assistant](https://www.home-assistant.io/) address and login |
+| Both | Both accounts. You can set up one now and add the other later. |
+
+For a shared TV, ask for a Frigate account restricted to the cameras everyone
+can see. A standard **viewer** account can still see *all* cameras.
+[Choose who can watch](security-model.md#in-everyday-terms)
 
 ## Download the correct file
 
-Use the [permanent latest Opah download](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/releases/latest/download/opah-latest.apk).
-This link always downloads `opah-latest.apk` from the newest published release.
+Pick **one** method. An APK is the file Android opens to install an app.
 
-You can also open the project's [GitHub Releases page](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/releases),
-choose the newest release, and download the versioned file named like
-`opah-vX.Y.Z.apk`. The letters stand for the release version; for example,
-version 0.7.3 is named `opah-v0.7.3.apk`. Both APK names in that release contain
-the same app.
+**On the TV**
 
-Do not download Opah from an unofficial mirror or APK website.
+1. Install [Downloader by AFTVnews](https://play.google.com/store/apps/details?id=com.esaba.downloader) from Google Play.
+2. Open Downloader, enter **`3189576`** and choose **Go**.
+3. Wait for `opah-latest.apk` to download. If the installer opens, continue below.
+
+**On a phone or computer**
+
+1. [Download opah-latest.apk from GitHub][apk].
+2. Copy it to the TV with a USB drive or a file transfer app you trust.
+3. Open the file on the TV with a file manager.
+
+If you visit [GitHub Releases][releases] yourself, look under **Assets**.
+`opah-v0.7.4.apk` and `opah-latest.apk` in the 0.7.4 release contain
+the same app. The `.sha256` file is for [checking the download](#optional-check-the-download).
+The source archives can't be installed on the TV.
 
 ## Install it on the TV
 
-1. Copy the APK to the TV using a USB drive or a trusted file-transfer method.
-2. Open the APK with the TV's file manager.
-3. If Android asks for permission to install apps from that file manager, open
-   the displayed settings page and allow it. This is Android's normal warning
-   for apps installed outside Google Play.
-4. Return to the APK and choose **Install**.
-5. When installation finishes, open **Opah** from the Apps row.
-6. For extra safety, you may turn off the file manager's install permission
-   after Opah is installed.
+1. If Android asks, open the settings it offers. Allow **Downloader** or
+   the file manager you just used to install apps. Wording varies by TV.
+2. Press **Back**. If the installer has closed, open the APK again.
+3. Choose **Install**, then **Open**. Look for **Opah** in your TV's apps
+   if you already closed the installer.
 
-The exact wording and location of these options varies by television.
+You can turn off that install permission afterward. If the TV blocks
+installation, check [Android's installation rules](#about-androids-installation-rules)
+before changing any other settings. Only use files from [Opah's releases][releases].
 
 ## Choose your connections
 
-Open **Settings** > **Connections** > **Guided setup**. Choose
-Frigate, Home Assistant, or both. Either service can go first, and you can
-return to unfinished steps later. Review notification and privacy choices,
-then use **Apply choices** when you are ready to enable them.
+![Choose services offers Frigate, Home Assistant or Both, with a choice of which to connect first](screenshots/28-guided-setup.png)
 
-For Home Assistant, follow the [Home Assistant setup guide](home-assistant.md).
-Home Assistant-only setup can finish without adding a Frigate connection.
+On **Choose services**, select **Frigate**, **Home Assistant** or **Both**.
+With **Both**, use **First connection** to choose which service to set up
+first. Then choose **Continue**.
+
+- **Home Assistant only?** [Connect the TV and send a test message](home-assistant.md#connect-your-tv). You can finish without Frigate.
+- **Coming back later?** Open **Settings → Connections**. Choose **Resume setup** for unfinished steps. If both services are already set up, select the one you want to change.
+- **Already connected?** Use **Check setup** to test your saved connections without entering the passwords again.
 
 ## Connect to Frigate
 
-Enter your Frigate server address, username, and password. Use the same secure
-`https://` address you normally use in a browser when possible.
+1. In **Frigate address**, enter the address you use in a browser,
+   including the part before the server name and any port number. Prefer
+   HTTPS. An address might look like `https://frigate.example:8971`.
+2. Select **Username** and **Password** to type with the TV keyboard.
+   Leave **Advanced live video options** closed unless your live video
+   uses a different host or port.
+3. Choose **Sign in and save**. If you used **Check connection** first,
+   you still need to save, even when the test says **Connected**.
+4. Choose what this TV can receive and show. It's fine to leave alerts off.
+   If you changed notification choices, use **Apply choices** when prompted.
+   **Protect settings with a PIN** secures Settings. [Lock cameras separately](security-model.md#lock-a-camera-on-this-tv).
+5. Finish with **View cameras**. Highlight a preview and press **OK**.
+   You should see that camera playing full screen.
 
-In guided setup, **Advanced live video options** can usually stay closed.
-Open it only when your live video uses a different local host or port. The
-direct connection form offers **Same as Frigate (recommended)** for the usual
-setup.
+<details>
+<summary>I opened Frigate from Settings and the buttons look different</summary>
 
-Select an address or sign-in field to open the on-screen keyboard. In guided
-setup, choose **Check connection** to check your entries or **Sign in and save**
-to connect. The direct connection form uses **Test connection** and **Connect**.
-The form stays open if a detail needs correcting, so you can fix it without
-entering everything again. After the first successful sign-in, Opah can remember the
-connection and sign in automatically.
+In **Settings → Connections → Frigate**, choose **Connect Frigate** for a
+new connection or **Change connection** to edit an existing one. Keep
+**Same as Frigate (recommended)** for live video unless your setup needs a
+different address. Choose **Test connection** to check your entries,
+then **Connect** to save.
 
-If your Frigate address already works without a login on a trusted private
-network, enter the full address, including `http://` or `https://`. Turn on
-**Connect without signing in**, then choose **Check connection** and
-**Connect and save**. This also works with a reverse proxy on a custom port.
-Port `5000` selects this mode automatically. Only use this mode on a trusted
-private network because it may give the TV full access to Frigate.
+</details>
+
+<details>
+<summary>My Frigate address already works without a login</summary>
+
+Use this option **only on a trusted private network** where the TV should have
+that access. Frigate's internal port `5000` gives unrestricted administrator
+access. Never expose it to the internet. Prefer a signed-in account on shared TVs.
+[How Frigate account permissions work](https://docs.frigate.video/configuration/authentication/)
+
+If you already use a private address without a login, enter the full address,
+including `http://` or `https://` and any custom port. Turn on **Connect without
+signing in** if the switch is visible. Port `5000` selects this mode and
+hides the switch. In guided setup, choose **Check connection**, then
+**Connect and save**.
+
+If you expected a password field and it disappeared, check the address and
+return to your usual signed-in connection. If sign-in fails, check the account in Frigate first.
+
+</details>
+
+### If you get stuck
+
+| What you see | What to do next |
+| --- | --- |
+| The TV can't reach Frigate | Open the same address on a device on the TV's network. Check the spelling, port and whether the TV is on a guest network. |
+| Sign-in fails | Try that account in Frigate. If the TV reports a certificate problem, have the server owner check the certificate and address. |
+| A saved connection needs attention | Open **Settings → Connections → Check setup**. If the check fails, use **Manage Frigate → Change connection**. After saving, return to **Check setup**. |
+| A camera is missing | Check what the same account can see in Frigate, then check [privacy and camera locks](security-model.md). |
+| You see a still picture but it won't play | The preview and live video use different connections. [Check live playback](compatibility.md#camera-video-formats) before changing the login. |
 
 ## Get started with the remote
 
-After connecting to Frigate, **Cameras** shows your camera previews. Move to a
-camera and press **OK** to watch it live. Hold **OK** for that camera's options.
-Move left from the edge of the grid to open the side navigation and choose
-**Activity**, **Clips**, or **Settings**.
+| From here | Press | What happens |
+| --- | --- | --- |
+| Camera preview | **OK** | Watch live |
+| Camera preview | Hold **OK** | Open options such as **Pin as favorite** or **Refresh preview** |
+| Left edge of the grid | **Left** | Open the menu for **Activity**, **Clips** and **Settings** |
+| Video with controls hidden | **OK** | Show playback controls. Choose **30 seconds earlier** to replay a recent moment if Frigate recorded it. |
+| Standard playback | **Back** | Hide visible controls. Press again with the controls hidden to leave. |
 
-Press Back to close a dialog or return to the previous screen. In camera views
-and playback, Back hides visible controls first. Press Back while the controls
-are hidden to leave the view. Press the center button to reveal the controls,
-then press it again to activate the focused control.
-
-For an optional single-camera connection, hold **OK** on its tile and choose
-**Play using another connection** when available. It uses your saved server
-for that viewing session and requires Frigate 0.18.2 or a compatible later
-stable 0.18 release. In this view, **Back** leaves immediately, closing an open
-choice dialog first; **Home** stops the connection.
-
-To make this automatic for supported camera setup problems, open **Settings**
-> **Cameras & playback** > **Troubleshoot playback** and turn on **Try another
-connection automatically**. It starts off. See the [compatibility guide](compatibility.md#another-live-connection)
-for the supported secure and trusted-local connections and their limits.
-
-Choose **New view** on Cameras to save two to four cameras together. In
-**Settings** > **Appearance**, choose a theme or turn on **High contrast**,
-**Reduce motion**, or **Reduce transparency**.
+[Explore the TV screens](screenshots.md) · [Using another live connection](compatibility.md#another-live-connection)
 
 ## Optional TV alerts
 
-TV alerts are off until you enable them in **Settings** > **Notifications** > **Frigate alerts**. On
-Android 13 or newer, Android asks for notification permission when you turn
-them on. If you decline, Opah continues to work normally without TV alerts.
+1. Open **Settings → Notifications → Frigate alerts** and turn on **TV alerts**.
+   Allow Android notifications and pop-ups if prompted. Return to Opah
+   and check that **TV alerts** is on.
+2. To see a message over another app, open **Settings → Notifications → TV pop-ups**.
+   Set **Display time** to a duration and choose **Allow TV pop-ups**.
+3. Return to that page and choose **Preview a TV pop-up**. If it's missing,
+   check the permission, display time and whether notifications are paused.
 
-Some TVs restrict apps in the background or after a reboot. Open **Settings** >
-**Notifications** > **TV pop-ups** to check permissions. Android may still
-delay restarting alerts until you open Opah again.
+The sample checks whether Opah can draw a pop-up. A real camera alert also
+needs activity from Frigate. [Choose what appears on screen](screenshots.md#optional-tv-notifications)
+or [troubleshoot alerts](compatibility.md#tv-alerts-and-monitor-mode).
 
 ## Update Opah
 
-When Opah finds a newer release, a small dot appears inside the Settings gear.
-Open **Settings** > **About & updates** to:
+Open **Settings → About & updates** to see the **Installed version**.
+A dot on the Settings gear means an update is available.
 
-1. read what is new;
-2. choose **Download update**; and
-3. choose **Install update** after the download is checked.
+1. Choose **Check for updates** and read what's new.
+2. Choose **Download update**. Wait for Opah to check the file.
+3. Choose **Install update** and confirm in Android's installer. Android
+   may ask you to allow **Opah** to install apps, even if you previously
+   granted that permission to Downloader. After granting permission,
+   return to Opah and select **Install update** again.
+4. Reopen **About & updates** and check the installed version.
 
-Android may ask you to let Opah open installation files. This permission lets
-Android show its normal installer; Opah still cannot install anything without
-your action.
+**Check automatically** looks for updates by default. You decide when to
+download and install. If verification fails, retry the download in Opah.
+For a manual update, [download the APK](#download-the-correct-file)
+and open it over the existing installation. Normal updates keep your
+connection, camera views and preferences.
 
-You can also download the newer APK from the Releases page above, send it to the
-TV, and open it yourself. Android should offer to update the existing app. Your
-saved server, sign-in, camera views, and display choices should remain in
-place.
+**Android says the apps are incompatible?** Stop before uninstalling.
+Check that both copies came from [Opah's releases][releases]. Uninstalling
+removes local data, including the saved login.
 
 ### One-time step when moving from 0.2.0 to 0.2.1
 
-Versions `0.2.0` and `0.2.1` use different security keys, so Android cannot
-install one over the other. Uninstall `0.2.0`, install `0.2.1`, and connect to
-Frigate again. Later updates should install normally and keep the saved
-connection.
-
-If Android says the update is not compatible with the installed copy, stop and
-make sure both copies came from this official repository. Do not uninstall the
-working app unless you are prepared to enter your connection details again.
-
-Opah checks for updates through the official GitHub release page. It does not
-download or install an update automatically.
+These two early releases used different signing keys. Make sure you have
+your server address and login before removing 0.2.0. Install the official
+replacement and connect again. Later updates normally install in place.
 
 ## Remove Opah
 
-Uninstall Opah through the TV's normal app settings. Uninstalling removes the
-saved Frigate connection and sign-in information from that TV.
+Open your TV's app settings, select **Opah** and choose **Uninstall**.
+This removes Opah's local data on that TV. Your Frigate recordings remain
+on the server. [What else is saved and how to disconnect](security-model.md#information-kept-on-the-tv)
 
 ## Optional: check the download
 
-Each release includes a small `.sha256` file. Advanced users can compare it
-with the APK to confirm the download was not damaged or changed.
+<details>
+<summary>Compare checksums on Windows, macOS or Linux</summary>
 
-On Windows PowerShell:
+Download the versioned APK and its matching `.sha256` file from
+[the same release][releases]. The commands below use 0.7.4. Run them in
+the folder where you saved the files. Substitute your version if needed.
+
+**Windows PowerShell**
 
 ```powershell
-Get-FileHash .\opah-vX.Y.Z.apk -Algorithm SHA256
-Get-Content .\opah-vX.Y.Z.apk.sha256
+Get-FileHash .\opah-v0.7.4.apk -Algorithm SHA256
+Get-Content .\opah-v0.7.4.apk.sha256
 ```
 
-On macOS or Linux:
+**macOS**
 
-```bash
-sha256sum opah-vX.Y.Z.apk
-cat opah-vX.Y.Z.apk.sha256
+```sh
+shasum -a 256 opah-v0.7.4.apk
+cat opah-v0.7.4.apk.sha256
 ```
 
-Replace `X.Y.Z` with the release version. The long strings of letters and
-numbers should match exactly.
+**Linux**
+
+```sh
+sha256sum opah-v0.7.4.apk
+cat opah-v0.7.4.apk.sha256
+```
+
+Compare the 64 letters and digits, ignoring capitalization. If they differ,
+discard the APK and download it again from GitHub.
+
+</details>
 
 ## Optional: install with ADB
 
-ADB is an Android developer tool. You do not need it for a normal installation.
-If you already use ADB, connect to the intended TV and run:
+<details>
+<summary>Use an existing Android Debug Bridge connection</summary>
 
-```text
-adb install opah-vX.Y.Z.apk
+If you already use [Android Debug Bridge](https://developer.android.com/tools/adb) and only the intended TV is
+connected, run the following from the folder containing the APK.
+Replace the version with the one you downloaded.
+
+```sh
+adb install -r opah-v0.7.4.apk
 ```
 
-Replace `X.Y.Z` with the release version you downloaded.
+The `-r` option keeps app data during a compatible update. Turn off wireless
+debugging when you're finished.
 
-Turn off wireless debugging when you finish.
+</details>
 
 ## About Android's installation rules
 
-Android's rules for apps installed outside Google Play are changing over time
-and can vary by country and device. Opah will continue to document the current
-GitHub installation method. Google's current explanation is available in its
-[Android developer verification guide](https://developer.android.com/developer-verification/guides).
+Android installation options vary by device and region. If Android blocks
+the APK, read the message on the TV and check [Google's installation guidance](https://developer.android.com/developer-verification/guides).
+Keep the TV's security protections enabled.
+
+[Back to Opah](../README.md) · [Visual guide](screenshots.md) · [Get help](compatibility.md)
+
+[apk]: https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/releases/latest/download/opah-latest.apk
+[releases]: https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/releases

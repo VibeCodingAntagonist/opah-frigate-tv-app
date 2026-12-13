@@ -1,24 +1,41 @@
 # Changelog
 
-This page lists the user-visible changes in each Opah release.
+[Update Opah on your TV](docs/installation.md#update-opah) · [See the screens](docs/screenshots.md) · [Check compatibility](docs/compatibility.md#tested-versions)
 
 ## 0.7.4
 
-- Find Connections and Notifications together in **Settings**. **Check setup**
-  shows which saved connections need attention and how to fix them.
-- Find startup and live video choices in **Cameras & playback**, PIN and camera
-  locks in **Privacy**, and version and update controls in **About & updates**.
-- Keep Birdseye controls hidden while the live video briefly buffers.
-- Keep the screen awake while a camera, saved view, or recording is playing.
-  Monitor continues to follow its **Allow sleep** or **Stay awake** choice.
-- Choose whether every Home Assistant button needs an Opah PIN. With the
-  switch off, a button asks for a PIN only when Home Assistant requests one.
-- Connect Home Assistant for the first time without an Opah PIN. Guest Mode
-  still blocks setup and automation buttons.
+**Find a connection problem from the TV.** In **Settings → Connections**,
+choose **Check setup**. Opah shows which service needs attention and offers
+a way to fix it. You can check your saved connections separately.
 
-The TV can still go into standby under its own power settings. Thanks to
-[jenishngl](https://github.com/jenishngl) for reporting the camera viewing
-problem in [issue #23](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/issues/23).
+- **Settings** now groups **Connections**, **Notifications**, **Cameras &
+  playback**, **Privacy** and **About & updates**. [Find your way around](docs/screenshots.md#settings-and-updates)
+- Camera video, saved views and recordings keep the screen awake during
+  playback. [Monitor](docs/screenshots.md#monitor) follows your **Allow sleep**
+  or **Stay awake** choice. The TV’s own power settings can still put it
+  in standby. Birdseye controls stay hidden during brief buffering.
+- You can [connect Home Assistant](docs/home-assistant.md#connect-your-tv)
+  for the first time without an Opah PIN. To protect every automation button,
+  turn on **Require PIN for Home Assistant buttons** under **Settings →
+  Privacy → Protected areas**. With it off, a button can still request a PIN.
+- An existing private Frigate address without a login can use a custom
+  reverse proxy port. [Check when this is appropriate](docs/installation.md#connect-to-frigate).
+
+Thanks to [jenishngl](https://github.com/jenishngl) for reporting the camera
+viewing problem in [issue #23](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/issues/23)
+and to [wingkinl](https://github.com/wingkinl) for the [custom port example](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/commit/48203eff3ddd9ce2b5b9d136e338616f2b096107).
+
+### Release notes by version
+
+The links open the original notes for each version. Older versions use
+earlier menu names. For the current steps, see the [visual guide](docs/screenshots.md).
+
+- **0.7**  [0.7.4](docs/releases/v0.7.4.md) · [0.7.3](docs/releases/v0.7.3.md) · [0.7.2](docs/releases/v0.7.2.md) · [0.7.1](docs/releases/v0.7.1.md) · [0.7.0](docs/releases/v0.7.0.md)
+- **0.6**  [0.6.0](docs/releases/v0.6.0.md)
+- **0.5**  [0.5.2](docs/releases/v0.5.2.md) · [0.5.1](docs/releases/v0.5.1.md) · [0.5.0](docs/releases/v0.5.0.md)
+- **0.4**  [0.4.0](docs/releases/v0.4.0.md)
+- **0.3**  [0.3.0](docs/releases/v0.3.0.md)
+- **0.2**  [0.2.2](docs/releases/v0.2.2.md) · [0.2.1](docs/releases/v0.2.1.md) · [0.2.0](docs/releases/v0.2.0.md)
 
 ## 0.7.3
 

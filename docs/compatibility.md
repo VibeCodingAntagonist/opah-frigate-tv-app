@@ -1,298 +1,326 @@
 # Compatibility and troubleshooting
 
-This page explains which Frigate and TV versions have been tested and what to
-try when a camera does not play.
+**Opah 0.7.4** · [Tested versions](#tested-versions) · [Report a problem](#report-a-compatibility-problem) · [Back to Opah](../README.md)
 
-## Tested versions
+**A preview works, but live video won’t start?** Run [Check camera compatibility](#camera-video-formats)
+on one camera first. A preview is a still picture. Standard live video uses
+a separate connection and needs a video format your TV can play.
 
-| Item | Tested status |
+| What you see | Where to start |
 | --- | --- |
-| Frigate 0.17.2 | Supported stable version |
-| Frigate 0.18.2 (`cfa08c5`) | Latest tested 0.18 build; authenticated camera discovery, live and recorded playback, visual similarity search, and camera-scoped realtime updates checked on the main TV |
-| Frigate 0.18.0 RC1 (`a745070`) | Previously verified prerelease, including camera browsing, Activity, Clips, and Monitor on the main TV |
-| Android TV / Google TV | Android 7.0 or newer |
-| Main test device | 2024 onn. 4K Pro with Android 14 |
-| H.264 camera video | Tested |
-| H.265 camera video | Tested on a TV that supports H.265 |
-| Another live connection | Authenticated HTTPS checked with Frigate 0.18.2; trusted-local playback, automatic recovery, privacy and cancellation checked with fictional servers on the ONN; the reporter's Philips setup still needs a retest |
-| Birdseye | Tested |
-| Activity recordings | Browsing, filtering, reviewed status, seeking, saving, and playback tested |
-| Clips | Preview pictures, playback, navigation, rename, share, and administrator deletion have automated local coverage |
-| Frigate 0.18 Modes | Display, confirmed administrator switch, verification, and Undo have automated local coverage |
-| Frigate 0.18 Motion Search | Start, progress, results, cancellation, no-result, failure, and timeout paths have automated local coverage |
-| Frigate 0.18 Incidents | Authorization filtering and exact create, edit, assignment, and deletion contracts have automated local coverage |
-| Activity search | Available on Frigate 0.17.2 and 0.18 when search is turned on; visual similarity search verified on the main TV |
-| Activity summaries | Shown when Frigate has created a summary for that activity |
-| Camera groups | Two and four cameras tested on the main device; results depend on the TV's video hardware |
-| Picture-in-picture | Requires Android TV 14 or newer and support from the TV |
-| Camera controls | Built for compatible Frigate PTZ cameras; physical-camera testing is still needed |
-| Native TV alerts | Pop-up display, remote controls, privacy, recording previews, and timeouts tested on the main TV |
-| Home Assistant notifications | Real text delivery and PIN-protected button responses verified on the main TV; pictures, privacy, and reconnection also have local test coverage |
-| Monitor Mode | Deterministic promotion, recovery, privacy, timer, and cleanup paths have automated coverage; ONN endurance testing is pending |
-| Highlights briefing | Briefing progress, private-camera protection, and review queues have automated coverage and TV checks; a first briefing covers up to 24 hours, with later briefings bounded to seven days |
-| Automatic playback compatibility | Strategy selection, persistence, invalidation, and fallback paths have automated coverage; the full device/codec matrix is pending |
+| The server won’t connect, a camera is missing or a preview looks old | [Check the connection and the camera list](#camera-previews-and-connection-problems) |
+| The camera left out video setup information | [Try another connection](#another-live-connection) |
+| The stream is too large or video stalls | [Check video size and format](#camera-video-formats) |
+| No sound, a stretched picture or missing controls | [Check the player](#audio-and-live-controls) |
+| One camera works, several don’t | [Camera groups and picture-in-picture](#camera-groups-and-controls) |
+| A recording is missing | [Activity and History](#activity-playback) · [Saved clips](#clips-and-incidents) |
+| Search is unavailable or misses an event | [Check Search](#activity-search) |
+| Alerts don’t arrive or the TV goes to sleep | [TV alerts and Monitor](#tv-alerts-and-monitor-mode) |
 
-Starting with Opah 0.7.1, compatible Frigate 0.18 builds can use browsing and
-realtime updates without an exact build-name match. Authentication and camera
-permissions still apply. Other 0.18 builds may work before they complete the
-same checks; Opah shows tested status separately from basic compatibility.
+## Camera previews and connection problems
 
-Opah 0.7.0 has a limitation with Frigate 0.18.2: its realtime updates still
-require an older tested build. Opah 0.7.1 fixes this for Frigate TV alerts and
-automatic Monitor activity updates. Unknown Frigate API generations remain
-unsupported.
+**Nothing loads.** Open **Settings → Connections → Check setup** for a saved
+connection. Check whether you can open Frigate on another device on the TV’s
+network. If you can, open **Settings → Connections → Frigate** on the TV.
+Choose **Try again** after an interruption or **Change connection** to fix
+the details. [Connect to Frigate](installation.md#connect-to-frigate)
+
+**One camera is missing.** Check whether the same account can see it in
+Frigate. On a shared TV, check [camera locks](security-model.md#in-everyday-terms).
+If you chose **Hide from Cameras**, **Restore** on **Cameras** brings hidden
+cameras back. **Restore also clears your camera and view favorites.**
+
+**The picture hasn’t changed.** On **Cameras**, hold **OK** on the preview
+and choose **Refresh preview**. Press **OK** briefly to open live video.
+If every preview updates but every live camera fails, [check the live video route](#network-setup).
 
 ## Camera video formats
 
-Camera settings often use names such as H.264, H.264+, H.265, H.265+, or Smart
-Codec.
+1. Open **Settings → Cameras & playback → Troubleshoot playback**.
+   Choose **Check camera compatibility** at the [top of the list](screenshots/38-playback-settings.png).
+2. Choose the camera, then **Automatic**. Video may restart during the check.
+   Look under **Last check** to see whether Opah saved a choice for that camera.
+3. Open the camera from **Cameras**. If it plays, you’re done.
 
-- **H.264** is the most widely supported choice and is a good first option.
-- **H.265** can provide high-quality video with less network traffic, but the TV
-  must support it.
-- **H.264+**, **H.265+**, and **Smart Codec** are camera-maker features. Their
-  behavior varies and they may delay or prevent playback on some devices.
+If it still won’t play, use the message on the TV to pick the next step.
 
-If a camera stays on **Preparing** or does not start:
+| What happens | What to try |
+| --- | --- |
+| The camera didn’t provide setup information | Choose **Try another connection** if offered, or [start it from Cameras](#another-live-connection). Changing the sound setting can’t supply missing video information. |
+| **This stream is too large for the TV to play** | Select **Choose another stream** if offered. Pick a lower resolution. If there’s only one stream, ask whoever manages Frigate whether they can add a smaller one. |
+| Video stays on **Preparing** | Run the check with **Reliable connection**, then **Reliable video only** if needed. If only the second works, the camera’s audio may be part of the problem. |
+| Video starts but freezes or stutters | Try **Settings → Cameras & playback → Default live quality → Low bandwidth**. This changes the default for other cameras too. Restore your previous setting after the comparison. |
 
-1. Open **Settings** > **Cameras & playback** > **Troubleshoot playback**.
-   Choose **Check camera compatibility**, pick the camera, and start with **Automatic**.
-2. If Automatic cannot verify a choice, try **Reliable video only** to separate
-   an audio problem from a video problem.
-3. Try the camera's lower-resolution stream.
-4. Turn off Smart Codec, H.264+, or H.265+ in the camera settings.
-5. Make sure the camera creates a full video frame regularly. Camera interfaces
-   may call this the keyframe or I-frame interval.
-6. Try H.264 to determine whether the problem is specific to H.265 support.
+**Want to undo a saved choice?** In **Check camera compatibility**, highlight
+the camera, press **Right** and select **Reset**. Opah will choose again the
+next time you open it.
 
-A message that a camera did not provide setup information means
-the current live connection needs details the camera left out. It does not
-necessarily mean the video itself is broken. Choose another configured stream,
-or **Try another connection** when offered. An audio setting cannot supply missing video
-setup information.
+<details>
+<summary><strong>How to check the stream, resolution and video format</strong></summary>
 
-Opah also checks the TV's reported video-size limits. A stream can be too wide
-or too tall for its decoder; there is no single resolution limit for every TV.
-If all available decoders report that the stream is too large, Opah stops that
-attempt and offers another configured stream when available. If the TV cannot
-confirm its limits, playback can still fail. Try a smaller stream already set
-up in Frigate; Opah does not resize the camera video or create a new stream.
+Open **Settings → Cameras & playback → Troubleshoot playback → Playback diagnostics**.
+Look for **Video**, **Resolution** and **Audio** under the stream you tried.
+In this fictional example, the useful details for a bug report are **H.264,
+2560 × 1440, AAC**. Keep camera and stream names private.
 
-The oversized H.265 picture problem reported on the Philips 58PUS8505/12 has
-not yet been retested on that device with Opah 0.7.3. Checks on the onn. 4K Pro
-do not establish that every TV will display every supported format correctly.
+![Playback diagnostics for a sample Front Entry camera with two streams. Main shows H.264 video at 2560 × 1440 with AAC audio.](screenshots/16-diagnostics.png)
+
+- **H.264** is a good first choice. **H.265** needs support from the TV at
+  the camera’s actual picture size. Even a 4K TV can have limits on the width
+  or height it can play from a camera.
+- If every available decoder reports that a picture is too large, Opah stops
+  that attempt. Some TVs don’t report their limits. In that case, trying a
+  smaller stream is the quickest check.
+- If you manage the camera, try plain H.264 with **Smart Codec**, **H.264+**
+  or **H.265+** turned off. Check that the camera sends full frames regularly.
+  The setting may be called **I-frame interval** or **keyframe interval**.
+  [Frigate’s camera setup guide](https://docs.frigate.video/frigate/camera_setup/)
+
+Opah can choose among existing streams. Changing the connection or stretching
+the picture won’t create a smaller stream or convert H.265 to H.264.
+
+</details>
 
 <a id="optional-https-live-video"></a>
 
 ## Another live connection
 
-Opah can watch one live camera through the Frigate server address you already
-configured. This can help when the usual live connection needs video setup
-details that a camera leaves out.
+If the usual connection can’t start a stream, try watching one camera through
+the same address you use to sign in to Frigate.
 
-You need Frigate 0.18.2 or a compatible later stable 0.18 release and an
-existing configured camera stream. Later releases are not all individually
-tested. This option is unavailable on Frigate 0.17.2, earlier 0.18 releases,
-and prereleases.
+1. On **Cameras**, hold **OK** on the camera.
+2. Choose **Play using another connection**. If it works, you can keep
+   watching for this session.
+3. Press **Back** to leave. An open dialog closes first. Next time, a short
+   press of **OK** starts with the standard connection.
 
-The recommended connection is authenticated `https://`, with a certificate and
-address the TV can verify. A reverse proxy must also pass Frigate's live-video
-WebSocket connection. Anonymous Frigate connections on a trusted private
-network can use the local HTTP option on port `5000` or a custom port. This
-path is unencrypted. Opah checks that the destination stays private, even
-when the address ends in `.local`.
+**The option is missing.** You need Frigate **0.18.2 or a compatible later
+stable 0.18 release**, an available stream for that camera and permission to
+watch it. Earlier releases and prereleases don’t offer this path. Use a signed-in
+`https://` address with a certificate the TV trusts. See [network setup](#network-setup)
+for existing private connections.
 
-1. On **Cameras**, hold **OK** on a camera tile.
-2. Choose **Play using another connection** when it is available.
-
-The choice lasts for this viewing session. Ordinary **OK**, startup cameras,
-saved camera views, Monitor, and recordings keep their existing connections.
-The other connection is for one camera in Opah and does not offer picture-in-picture.
-
-Press the center button to reveal hidden controls. **Back** leaves this live
-video immediately, even if its controls are visible; an open choice dialog
-closes first. **Home** stops the live connection. Returning to Opah starts a
-fresh connection to the same selected stream only after access is checked
-again. After leaving playback, ordinary **OK** opens the standard connection.
-
-If playback fails, use **Try again**, choose another stream, or choose the
-standard connection when those actions are available. Opah does not switch
-connections or streams automatically during a manually chosen session. Certificate
-errors and redirects stop the connection rather than weakening its security.
-Opening the Frigate web page successfully does not by itself prove that its
-other live-video route is available.
-
-The other connection still uses the TV's video decoder. It does not lower the resolution,
-convert H.265 to H.264, repair all camera-format problems, or change Frigate's
-configuration. Authenticated connections retain account camera permissions.
-Local PIN and private-camera rules apply to both connection types.
+**The option appears but fails.** Select **Try again**, **Choose another stream**
+or **Choose another connection → Standard connection** when offered. If you
+use a reverse proxy, check that it passes Frigate’s live video WebSocket.
+The web page can load even when that route is blocked. A redirect or a
+certificate error stops playback.
 
 ### Optional automatic recovery
 
-Open **Settings** > **Cameras & playback** > **Troubleshoot playback** and turn on
-**Try another connection automatically** for your saved server. It is off by
-default and resets when you change the saved server connection.
+If this solved a **missing setup information** error, open
+**Settings → Cameras & playback → Troubleshoot playback** and turn on
+**Try another connection automatically**. It starts off and resets when you
+change the saved connection.
 
-When a camera leaves out required video setup details, Opah tries the same
-stream another way before using an available smaller stream. It keeps a stream
-you explicitly selected. A working smaller stream can stay in use; this setting
-does not force a return to the largest picture.
+For this particular error, Opah tries the same stream through the other
+connection before trying a smaller stream. It respects an explicit stream
+choice. If a smaller stream works, it can stay in use. Turning the setting
+off stops an automatic attempt. Access, privacy and certificate checks still apply.
 
-This setting does not change Monitor, camera groups, recordings, or notification
-previews. Turning it off stops an automatic attempt. Access, privacy, trust,
-or certificate failures stop recovery instead of trying around those checks.
+<details>
+<summary><strong>What changes during a manually chosen session?</strong></summary>
 
-With Automatic quality, a fresh **Play using another connection** session uses
-the camera's matching stream name or configured order, without favoring a Main
-label. This does not prove that a stream is the original picture. Deliberate
-**Best quality** and **Low bandwidth** choices still apply.
+- You stay on the stream and connection you choose. **Automatic** quality
+  first looks for a stream with the camera’s name, then uses the configured
+  order. A **Main** label alone gets no preference. **Best quality** and
+  **Low bandwidth** still apply when you choose them.
+- Picture-in-picture is unavailable. **Home** stops playback. Returning to
+  Opah starts a fresh connection to the stream after checking access again.
+- The manual choice leaves your startup camera unchanged. Neither this
+  session nor automatic recovery changes groups, Monitor, recordings or
+  notification previews.
 
-## Camera previews and connection problems
-
-The **Cameras** grid shows refreshed still previews. Move to a camera and press
-**OK** to open live video. The preview status says when Opah last checked the
-picture. If a preview fails, hold **OK** on that camera and choose
-**Refresh preview**. The same options menu contains its favorites and layout
-choices.
-
-If one camera in a multi-camera view fails, select its retry action. The other
-cameras keep playing. Monitor also keeps an unavailable message visible after
-playback or a preview fails.
-
-If the whole server is unavailable, check that it can be reached from your
-network, then use **Try again** or **Change connection**. Connection setup
-retains the entries while you test or correct them.
+</details>
 
 ## Audio and live controls
 
-Opah can play audio from the camera through the TV. It cannot send microphone
-audio back to a camera or doorbell.
+Press **OK** once to show hidden controls. Move to an icon to read its label.
+Press **OK** again to use it. Look under **More playback actions** if needed.
 
-Choose **30 seconds earlier** to open available Frigate recording for the
-current camera. Opah returns to live video when that short recording ends.
-This depends on Frigate having recording for that moment.
-
-The screen-size control can fit the whole camera picture inside the television
-or fill the screen. The fill choice is saved separately for each camera.
-
-## Activity playback
-
-Choose **Next activity** while a saved Activity video is playing to continue
-through the New or Reviewed list you opened. An explicit Highlights or New
-activity queue stays within its selected items. Opah skips missing items and
-items without a recording, and it does not start over after the last item.
-Pressing Back returns to the Activity browser with its filters and list
-position.
-
-The recorded-video timeline can receive focus. Use left or right on the
-timeline to move by 10 seconds in saved or reviewed activity.
-
-In **Activity** > **History**, use **Date & time** to select a date and hour in
-the TV's local time zone. An empty period can mean Frigate has no recording for
-that hour. Use **Earlier** or **Later** to check nearby hours.
-
-If a save or review change fails, read the message beside the affected action
-and use its retry. If a save involving several cameras has an uncertain result,
-check **Clips** before trying again to avoid saving a second copy.
-
-## Activity search
-
-Search appears only when Frigate reports that the feature is available. Search
-must also be turned on and ready in Frigate. A short description such as
-`red car` usually works better than a long sentence.
-
-For activity with a detected object, **Find similar activity** opens Search and
-starts a visual search using that activity. **Similar to…** identifies the
-search. Refreshing or changing its filters keeps the same starting activity;
-entering a new description starts a text search instead.
-
-Both kinds of search require Frigate's search feature to be available. Camera
-and local privacy restrictions still apply. Losing access to the starting
-camera clears a similarity search.
+- **Silent camera.** Choose **Turn on audio**. For future sessions, check
+  **Settings → Cameras & playback → Start live video muted**. A saved video-only
+  choice can also leave the camera silent. [Reset the choice](#camera-video-formats)
+  and check whether the stream carries audio. Opah can play camera sound
+  through the TV. Two-way talk is unavailable.
+- **Distorted picture.** Choose **Fit video to screen** to restore the camera’s
+  proportions. **Stretch video to screen** fills the available space. Opah
+  remembers this for each camera’s preview and live video.
 
 ## Camera groups and controls
 
-Camera groups use muted video and choose lower-bandwidth streams when they are
-available. Two cameras may also use picture-in-picture on a supported Android
-TV 14 device. If a group struggles to play, try fewer cameras or lower camera
-resolutions.
+**One camera works, but a group stutters.** Try two cameras before adding a
+third or fourth. Groups are muted and use lower-bandwidth streams when
+available. If one camera fails, choose **Retry** for that camera. The others
+can keep playing.
 
-Camera movement, zoom, focus, and saved positions appear only when both Frigate
-and the camera report support. These controls have not yet been tested with a
-physical PTZ camera, so support may vary.
+**Picture-in-picture is missing.** It needs a TV that supports the feature
+and runs Android TV 14 or newer. Try one live camera on the standard connection
+or a two-camera view with both cameras playing.
 
-## TV alerts and Monitor Mode
+**Birdseye is missing.** Frigate needs a working Birdseye stream. The combined
+picture requires full camera access and can disappear when a local privacy
+lock hides a camera. Try a saved view of the cameras you can see.
 
-TV alerts require Android notification permission on Android 13 or newer. A
-notification channel can also be turned off separately in Android settings.
-Some TVs delay background work or reboot delivery even when alerts are enabled.
-Open **Settings** > **Notifications** > **TV pop-ups** to check notification delivery.
+**Camera controls are missing.** Hold **OK** on the camera and look for
+**Camera controls**. Movement, zoom, focus and saved positions depend on
+what Frigate and the camera report. Physical pan, tilt and zoom (PTZ) cameras
+still need testing with Opah.
 
-Start **Monitor** from Cameras, a saved view, or a Frigate camera group. It uses
-snapshots for the quiet baseline and brings at most one camera to live video
-at a time. If a TV struggles, use fewer cameras or lower-resolution streams.
-Audio starts off unless you turn it on. **Timer** cycles through Never, 30,
-60, and 120 minutes.
+## Activity playback
 
-## Reading and navigating the interface
+**Can’t find the moment you saw?** In **Activity → History**, pick the
+camera and choose **Date & time**. Use the TV’s local time. Check **Earlier**
+and **Later** for nearby hours. If the hour is empty, check whether Frigate
+has a recording for that camera and time.
 
-**Settings** > **Appearance** offers **High contrast**, **Reduce motion**, and
-**Reduce transparency**, as well as System, Dark, Light, and Custom themes.
-Your TV's text-size setting also affects Opah.
+- **30 seconds earlier** needs a recording of that moment. When the short
+  replay ends, Opah returns to live video.
+- During recorded playback, focus the timeline and press **Left** or **Right**
+  to move 10 seconds. **Back** returns to the Activity list with your filters.
+- **Next activity** follows the list or queue you opened. It skips missing
+  recordings and stops at the end. **Highlights** looks back up to 24 hours
+  the first time and up to seven days after that.
 
-Press right on a Settings category to enter that page. Longer information pages
-scroll with the remote. Back closes the nearest dialog or returns to the
-previous screen. During playback, the first center-button press shows hidden
-controls; a second press activates the focused action.
+## Activity search
+
+**Search unavailable** in **Activity → Search**? Frigate needs
+[Semantic Search](https://docs.frigate.video/configuration/semantic_search/)
+enabled and ready. Check the message for an account restriction. While you
+wait, [browse History](#activity-playback) by camera and hour.
+
+**No matching activity?** Choose **Filters → Clear filters**, then
+**Search activity**. Try a short description like `red car`. Search looks
+for objects Frigate tracked.
+If search was just enabled, older objects may still need indexing in Frigate.
+A written summary appears only when Frigate has created one for that activity.
+
+**Want to look for similar cars?** Open an activity with a detected
+object and choose **Find similar activity**. Refreshing or changing filters
+keeps the starting object. Choose **Search with these filters** to apply them.
+Typing a description starts a new text search.
+Losing access to the starting camera clears the similarity search.
 
 ## Clips and Incidents
 
-Clips stay on the Frigate server. If a clip does not play, first confirm that
-the same clip opens in Frigate. Renaming or deleting clips and changing an
-existing Incident require a Frigate administrator account. Switching Modes and
-starting an on-demand recording also require an administrator account. Deleting
-cannot be undone.
+- **Save failed or you’re unsure it finished.** Look in [Clips](screenshots.md#clips)
+  before trying again, especially after saving several angles. Wait for
+  **Saving** to finish. If playback still fails, try the same clip in Frigate.
+- **Share recording fails.** The TV needs an app that accepts MP4 video.
+  Opah can share files up to 512 MiB. For a larger clip, use Frigate directly.
+- **An action is missing.** Incidents, **Save all camera angles**, Modes,
+  on-demand recording and **Find motion near here** need a compatible Frigate
+  0.18 server. Saving multiple angles also needs more than one visible camera.
+  On 0.18, renaming or deleting clips, creating or changing Incidents, switching
+  Modes and starting on-demand recording require administrator access.
 
-Incidents, Save all angles, Modes, on-demand recording, and Find motion here
-require a compatible Frigate 0.18 server with the feature available. Opah hides
-these choices on Frigate 0.17.2 instead of showing empty or nonworking controls.
+**Deleting an incident?** Choose **Delete incident only** to keep its recordings.
+**Delete incident and recordings** permanently removes those clips from Frigate.
+
+## TV alerts and Monitor Mode
+
+**No alerts over your show?** Open **Settings → Notifications**.
+
+1. Choose **Resume notifications** if paused. Missed alerts aren’t replayed.
+   In **Frigate alerts**, check that **TV alerts** is on.
+2. In **TV pop-ups**, set **Display time** above **Off**, check
+   **Allow TV pop-ups** and choose **Preview a TV pop-up**. This sample
+   checks the display. It can work even when Frigate is disconnected.
+3. If the sample fails, check **Android notification settings**. On Android
+   13 and newer, allow notifications. Check whether Android has blocked a
+   Frigate notification channel.
+4. If the sample works, check **Frigate alerts → Which activity** and
+   **Customize Frigate alerts → Activity** for camera filters. Look under
+   **Schedule** for quiet times and snoozes. Some TVs delay background alerts
+   after restarting. [Troubleshoot Home Assistant messages](home-assistant.md#if-messages-do-not-appear)
+
+**Monitor shows still pictures.** In **Calm**, that’s expected between alerts.
+Monitor brings one camera live at a time. Sound starts off. For several
+continuous live pictures, open a [camera group](#camera-groups-and-controls).
+
+**The TV goes to sleep.** Opah keeps the screen awake while you watch a
+camera, saved view or recording. In Monitor, if you see **Allow sleep**,
+press **OK** on it so it reads **Stay awake** for this session.
+**Timer** controls when Monitor exits. It cycles through **Never**,
+30, 60 and 120 minutes. The TV’s own power settings can still put it in standby.
+
+## Reading and navigating the interface
+
+In **Settings**, press **Right** to enter a category. Under **Appearance**, try
+**High contrast**, **Reduce motion** or **Reduce transparency**. You can choose
+System, Dark, Light or Custom colors. The TV’s text size also affects Opah.
+Use **Up** and **Down** to scroll and **Back** to close a dialog or go back.
 
 ## Network setup
 
-In a typical setup, Opah connects to:
+If you manage the server, check which connection the TV can reach.
 
-- the Frigate web service, usually on port 8971; and
-- Frigate's live-video service, usually on port 8554.
+| What you see | What to check |
+| --- | --- |
+| No sign-in or previews | The [Frigate sign-in address](https://docs.frigate.video/configuration/authentication/), usually HTTPS on port `8971`. |
+| Previews work but standard live video fails on every camera | Frigate’s [live video service](https://docs.frigate.video/configuration/restream/) (RTSP), usually on port `8554`. |
+| Only the [other connection](#another-live-connection) fails | The live video WebSocket through the saved Frigate address. |
 
-The optional **Play using another connection** session uses the configured
-Frigate address instead of that separate live-video connection.
+If live video uses a different local address or port, open **Settings →
+Connections → Frigate → Advanced → Change live video route**. During first
+setup, use **Advanced live video options**. Keep the live video service
+inside your trusted network.
 
-Most users do not need to enter the second address separately. Advanced
-connection settings are available when the secure Frigate web address and the
-local live-video address are different.
+Use a signed-in account whenever possible. **Connect without signing in**
+is for an existing trusted private setup, including a reverse proxy on a
+custom port. Opah selects it automatically for port `5000`. Frigate grants
+administrator access on its internal port without account restrictions.
+Never expose it to the internet.
 
-Use `https://` for the Frigate server address when possible. Keep the live-video
-service inside a trusted local network rather than exposing it to the internet.
+The [other live connection](#another-live-connection) can use local HTTP
+for a saved private connection without sign-in. This is unencrypted and
+Frigate account restrictions don’t apply. Opah checks that the destination
+stays private, even for a `.local` name. [Privacy and security](security-model.md)
 
-**Connect without signing in** supports existing private addresses that work
-without a Frigate login, including a reverse proxy on a custom port. Direct
-connections to Frigate's internal port `5000` use this mode automatically.
-Frigate treats direct access to its internal port as administrator access.
-Keep that service private and use the sign-in address for most installations.
+## Tested versions
+
+| Your setup | What to expect in Opah 0.7.4 |
+| --- | --- |
+| Android TV or Google TV | Android 7.0 or newer. The main test device was a 2024 onn. 4K Pro running Android 14. |
+| Frigate 0.17.2 | Tested stable release. [Some actions](#clips-and-incidents) require 0.18. Other 0.17 builds are unverified. |
+| Frigate 0.18.2 (`cfa08c5`) | Tested sign-in, camera discovery, live and recorded video, visual search and live updates for permitted cameras. |
+| Other compatible 0.18 builds | Browsing and live updates can work without an exact build match. Individual features still depend on configuration and permissions. |
+
+Opah 0.7.0 could miss TV alerts and automatic Monitor updates on Frigate
+0.18.2. [Update Opah](installation.md#update-opah) if you still use that
+combination. The fix shipped in 0.7.1. Other Frigate version families are
+unsupported by Opah 0.7.4.
+
+<details>
+<summary><strong>What has been checked on a TV?</strong></summary>
+
+- TV checks include H.264, H.265 on compatible hardware, Birdseye, Activity,
+  Highlights, two- and four-camera views, interactive TV alerts and recording
+  previews. Frigate 0.18.0 RC1 (`a745070`) also had earlier checks for camera
+  browsing, Activity, Clips and Monitor.
+- Signed-in HTTPS live video was checked with Frigate 0.18.2. Local HTTP
+  and automatic recovery used simulated servers on the onn. 4K Pro. The TV
+  received real Home Assistant messages and sent PIN-protected button responses.
+- Automated checks also cover clip actions, Modes, motion search, Incidents,
+  Monitor, playback recovery and Home Assistant pictures and reconnection.
+  Long Monitor sessions and the full range of TV video hardware still need
+  more testing.
+- The [Philips connection](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/issues/21)
+  and [video size](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/issues/22)
+  reports on the 58PUS8505/12 and the [Chromecast report](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/issues/23)
+  still need confirmation on those devices.
+
+</details>
 
 ## Report a compatibility problem
 
-Please include:
+[Search existing issues](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/issues)
+or [report a bug](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/issues/new?template=bug_report.yml).
+Include the TV model, Android, Opah and Frigate versions, the steps you took
+and what happened. For video problems, include the format, resolution and
+which checks worked. Mention whether the other connection was available
+and whether automatic recovery was on.
 
-- the Opah version;
-- the exact Frigate version;
-- the TV brand/model and Android version;
-- the camera video format and resolution;
-- whether **Check camera compatibility**, **Reliable video only**, or the
-  lower-resolution stream works; and
-- whether **Play using another connection** is offered and, if tried, whether it
-  works; and whether automatic recovery is on.
-
-Do not post your password, server address, camera names or images, Frigate
-configuration, or unedited logs. See [Contributing to Opah](../CONTRIBUTING.md)
-for more guidance.
+Issues are public. Leave out camera names, pictures, passwords, addresses,
+configuration files, diagnostic screenshots and raw logs.
+[Report security problems privately](https://github.com/VibeCodingAntagonist/opah-frigate-tv-app/security/advisories/new).

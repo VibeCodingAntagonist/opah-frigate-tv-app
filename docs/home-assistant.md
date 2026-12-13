@@ -1,172 +1,217 @@
 # Home Assistant notifications
 
-Opah can register your TV with Home Assistant so that your automations can send
-text messages to it. Home Assistant and Frigate are separate connections; you
-can set up either one first.
+Let the TV tell you when the washing is finished. If you’re in the middle of
+a show, press **Remind me later** and have Home Assistant ask again.
 
-Your Home Assistant automations choose when to send a message and what it
-says. For example, an automation can tell the TV that the washing is finished,
-someone rang the doorbell, or it is time to put the bins out. Opah displays
-the message while you use the TV, subject to your notification and privacy
-choices.
-
-Opah registers through Home Assistant's built-in **Mobile App** integration.
-It does not need a separate Opah custom integration. Frigate camera viewing
-and direct Frigate alerts continue to use their own connection.
+**Opah 0.7.4** · [Connect your TV](#connect-your-tv) · [Send a message](#send-a-message) ·
+[Add a button or picture](#pictures-and-buttons) · [Troubleshoot](#if-messages-do-not-appear)
 
 ## Connect your TV
 
-For help with each step, open **Settings** > **Connections** and choose
-**Guided setup**. Choose Home Assistant alone or alongside Frigate.
-The guide saves each connection independently and lets you return to unfinished
-steps later. To use the existing connection form directly:
+You’ll need [Opah on the TV](installation.md) and a Home Assistant server
+the TV can reach. Opah uses Home Assistant’s built-in
+[Mobile App integration](https://www.home-assistant.io/integrations/mobile_app/),
+which is enabled by default. You can skip Frigate and the phone app.
 
-1. Open **Settings** > **Connections** > **Home Assistant**.
-2. Enter the Home Assistant address you normally use and a recognizable TV
-   name, such as **Opah living room TV**.
-3. Choose **Sign in** and sign in on the Home Assistant page. Use your normal
-   Home Assistant login and any additional verification it requests.
-4. Open **Message settings** and turn on **Receive notifications**. If asked,
-   allow Android notifications and use **TV pop-ups** to let Opah appear over
-   other apps. Return to **Home Assistant messages** to finish.
+1. On **Choose services**, select **Home Assistant** or **Both** and choose
+   **Continue**. Already using Opah? Open **Settings → Connections → Home Assistant**.
+2. Enter the Home Assistant **Server address** (preferably `https://`) and a
+   distinctive **TV name**, such as `Opah living room TV`.
+3. Choose **Sign in** and complete verification on the TV. If Opah warns about
+   unencrypted HTTP, only continue on a private network you trust.
 
-The first Home Assistant sign-in does not require an Opah PIN. If Connections
-is locked, choose **Set up Home Assistant** on the lock screen. The Settings
-PIN still protects changes after a connection is saved. Guest Mode cannot set
-up or manage connections.
+| Where you started | How to turn on messages |
+| --- | --- |
+| Guided setup | Turn on **Home Assistant messages**. Choose **TV pop-ups** for banners over other apps. Review privacy, allow the requested Android permissions and choose **Apply choices**. |
+| Settings | Open **Message settings** and turn on **Receive notifications**. If asked, allow notifications and let Opah appear over other apps. Return to Opah and check the switch is on. |
 
-If your TV opens Opah's app settings, allow notifications there and return to
-Opah. In guided setup, use **Apply choices** to enable your selections.
-
-Use an `https://` address when possible. A local HTTP address requires a
-confirmation because the sign-in is not encrypted. Sign-in methods that require
-opening another website are not supported by the TV sign-in page.
-
-Home Assistant's **Mobile App** integration must be enabled. It is included in
-Home Assistant's usual default setup. This is an independent Opah integration;
-you do not need the official Home Assistant phone app on the TV.
+If Settings is locked, **Set up Home Assistant** lets you sign in for the
+first time without an Opah PIN. You’ll need to unlock Settings to manage
+the saved connection.
 
 ## Send a message
 
-Use **Settings** > **Notifications** to pause messages and Frigate alerts
-together for 15 minutes or 1 hour. **Resume notifications** ends the pause early
-without turning either service on or changing Frigate's snoozes and schedules.
-Messages received during the pause are not shown later. Your Home Assistant
-connection and automations continue running.
+Try a message from Home Assistant before building an automation.
 
-To check delivery, open **Settings** > **Connections** > **Check setup**.
-Choose **Listen for a Home Assistant test** while notifications are connected.
-Send the exact short message shown using this TV's Mobile App notification
-action. The check waits up to five minutes and reports success only when that
-message arrives from Home Assistant. A fictional preview does not count.
+1. **In Home Assistant**, open [**Settings → Tools → Actions**](https://www.home-assistant.io/docs/tools/dev-tools/).
+   On older versions, look for **Developer Tools → Actions**.
+2. Choose the Mobile App notification action for your TV. Replace
+   `notify.mobile_app_opah_living_room_tv` in every example with **the exact
+   action name shown for your TV**.
+3. Enter **Laundry** as the title and **The washing is finished** as the
+   message, or switch to **YAML mode** and paste the action below.
+   Select **Perform action**.
 
-In Home Assistant's automation editor or **Developer Tools** > **Actions**,
-choose the Mobile App notification action for the TV name you registered. Use
-a title such as **Laundry** and a message such as **The washing is finished**.
+```yaml
+action: notify.mobile_app_opah_living_room_tv
+data:
+  title: Laundry
+  message: The washing is finished
+```
 
-Messages appear in Opah and over other TV apps when TV pop-ups are allowed.
-Home Assistant details start hidden, so the initial banner says
-**Home Assistant** and **New notification**. Turn **Show message details** on
-in Opah if you want the title and message visible. Opah's shared-TV privacy
-settings still apply, and guest mode keeps message details hidden.
+**Seeing “New notification”?** Opah hides message text by default. Open
+**Settings → Notifications → Home Assistant messages**, turn on **Show message
+details** and send another message. Anyone watching the TV can read it.
 
-Frigate alerts take priority when notifications arrive together. Both kinds of
-alerts remain separate, so clearing one does not clear the other.
+<details>
+<summary><strong>Did the message reach Opah?</strong> Test delivery separately from the banner</summary>
+
+In Opah, choose **Settings → Connections → Check setup → Listen for a Home
+Assistant test**. Within five minutes, use the same TV action in Home Assistant.
+Replace the **message** with the exact text shown on the TV, including the
+digits, and send it.
+
+**Test message received** confirms delivery. If there’s no banner, check
+[the pop-up settings](#if-messages-do-not-appear). **Show a fictional TV
+pop-up** in guided setup tests only how a banner looks.
+
+</details>
 
 ## Pictures and buttons
 
-Pictures and automation buttons start off. Enable each separately in
-**Settings** > **Notifications** > **Home Assistant messages**. **Show message details** must also be on.
+In **Settings → Notifications → Home Assistant messages**, turn on **Show
+message details** first. Pictures and buttons each have their own switch.
+Both start off.
 
-**Show pictures** supports PNG and JPEG images from your configured Home
-Assistant server, using `/media/local/`, `/api/camera_proxy/camera.name`, or
-`/api/image_proxy/image.name`. Images can use a relative path or the same server
-address. Opah rejects other websites and redirects. Unavailable, oversized, or
-invalid pictures leave the text message visible.
+<p align="center">
+  <img src="screenshots/35-home-assistant-message.png" width="640" alt="Sample laundry alert with Got it and Remind me later buttons over a TV show">
+</p>
 
-Pictures follow Opah's notification privacy settings and stay hidden in guest
-mode. When camera access or local privacy restrictions could apply, an image
-without a verified camera mapping stays hidden. A camera name in a message
-does not prove which camera the picture contains. Pictures are temporary;
-Opah does not create an image archive.
+<details>
+<summary><strong>Make “Remind me later” work</strong> with a one-minute test</summary>
 
-Turn on **Allow automation buttons** in **Home Assistant messages**.
-Buttons temporarily take remote control. Press **Down** to select a button,
-**Left/Right** to move, and **OK** to choose it. **Back** closes the pop-up.
-Choose **Send request** to confirm.
+This example adds just **Remind me later**. A Home Assistant automation
+listens for your reply, waits one minute and sends a reminder.
 
-Turn on **Require PIN for Home Assistant buttons** in **Settings** > **Privacy** > **Protected areas**
-to ask for your PIN on every press. With that setting off, only buttons with
-`authenticationRequired: true` in the automation ask for a PIN. If you have
-not set an Opah PIN, those buttons stay hidden and ordinary buttons still work.
-
-Opah supports up to three ordinary Home Assistant callback actions. These send
-a `mobile_app_notification_action` event to the registration that delivered
-the message. They cannot open external links, run Android commands, or accept
-typed replies. Guest mode disables buttons.
-
-A button sends a response, such as **Done**, back to Home Assistant. Create an
-automation to listen for that response and decide what happens next. Adding a
-button to a notification does not create its response automation.
-
-For example, send this through the TV's Mobile App notification action:
+**1. Set up the response in Home Assistant.** Go to **Settings → Automations
+& scenes → Create automation → Create new automation**. Open the top-right
+menu and choose [**Edit in YAML**](https://www.home-assistant.io/docs/automation/editor/).
+Replace the contents of the new automation with this example, change the TV
+action name and save it. Make sure the automation is on.
 
 ```yaml
-message: The washing is finished
-title: Laundry
-data:
-  tag: laundry
-  image: /media/local/laundry.png
-  actions:
-    - action: LAUNDRY_DONE
-      title: Done
-      authenticationRequired: true
+alias: Remind me about the laundry on the living room TV
+triggers:
+  - trigger: event
+    event_type: mobile_app_notification_action
+    event_data:
+      action: OPAH_LAUNDRY_LATER
+      tag: living_room_laundry
+actions:
+  - delay: "00:01:00"
+  - action: notify.mobile_app_opah_living_room_tv
+    data:
+      title: Laundry reminder
+      message: The washing is ready to take out
+      data:
+        tag: living_room_laundry
+mode: restart
 ```
 
-An automation listening for `mobile_app_notification_action` can match
-`event.data.action` to `LAUNDRY_DONE` and `event.data.tag` to `laundry`.
-The automation decides what happens; a button's title cannot establish that
-its action is harmless.
+**2. Send a button to the TV.** In Opah’s **Home Assistant messages**, turn on
+**Allow automation buttons** and confirm **Allow buttons**. In Home Assistant,
+send this action from **Tools → Actions → YAML mode**. Keep the button’s
+`action` and the message’s `tag` identical to the values under `event_data`.
 
-Buttons expire after five minutes, or sooner when the sender sets
-`data.timeout` in seconds. Clearing or replacing the message, losing the
-connection, or changing privacy invalidates its buttons. A request is attempted
-once and never replayed after reconnection. **Request sent** means the request
-was accepted, not that the automation completed. If the result is uncertain,
-check Home Assistant before sending a new notification.
+```yaml
+action: notify.mobile_app_opah_living_room_tv
+data:
+  title: Laundry
+  message: The washing is finished
+  data:
+    tag: living_room_laundry
+    actions:
+      - action: OPAH_LAUNDRY_LATER
+        title: Remind me later
+```
+
+**3. Try the remote.** Press **Down** to select **Remind me later** and **OK**
+to choose it. Enter your Opah PIN if asked and choose **Send request**.
+
+**Request sent** means Home Assistant accepted the request. Look for
+**Laundry reminder** a minute later. For everyday use, change the delay
+to `"00:10:00"` and add the action from step 2 to your laundry automation.
+
+</details>
+
+<details>
+<summary><strong>Add a picture</strong></summary>
+
+Turn on **Show pictures**. If Home Assistant has a file at `/media/laundry.png`,
+use its [notification path](https://companion.home-assistant.io/docs/notifications/notification-attachments/)
+in the inner `data` section.
+
+```yaml
+action: notify.mobile_app_opah_living_room_tv
+data:
+  message: The washing is finished
+  data:
+    image: /media/local/laundry.png
+```
+
+**Still seeing text?** Opah starts with **Text only** previews. With only
+Home Assistant connected, **Show pictures** alone can’t change that setting.
+If you also use Frigate, check **Settings → Notifications → Frigate alerts
+→ Customize Frigate alerts → Preview**. Choosing **Photo and details** or
+**Blurred photo** changes what both services can show.
+
+Private cameras, protected media and restricted or unconfirmed camera access
+can hide pictures. A camera name in the message doesn’t grant access.
+[Check what’s protected](security-model.md).
+
+- Use a PNG or JPEG up to 2 MiB, at most 4,096 pixels on either side and
+  12 million pixels in total. Opah doesn’t keep a picture archive.
+- Use `/media/local/`, `/api/camera_proxy/camera.name` or
+  `/api/image_proxy/image.name` on the connected Home Assistant server.
+  A full address must use the same protocol, host and port. Redirects,
+  links to other sites and URLs with query parameters won’t work.
+
+</details>
+
+**Buttons temporarily take control of the remote.** Press
+**Down** to select one, **Left** or **Right** to move, **OK** to choose and
+**Send request** to confirm. **Back** closes the pop-up.
+
+> **On a shared TV**, only enable buttons you trust. Home Assistant decides
+> what they do. Set up a PIN under **Settings → Privacy**. In **Protected
+> areas**, turn on **Require PIN for Home Assistant buttons** to protect
+> every press. Even with that off, a button can require a PIN with
+> `authenticationRequired: true` alongside its `title`. Without a PIN set,
+> Opah hides buttons that require one.
 
 ## What to expect
 
-- The TV must be on and connected to Home Assistant. Opah reconnects when the
-  network returns, but messages sent while it is disconnected are not queued
-  for later delivery.
-- Text remains the default. Optional pictures and callback buttons support the
-  subset above. Video, spoken messages, external-link buttons, typed replies,
-  and Android commands are not supported.
-- Messages stay on the TV for at most five minutes, or a shorter sender timeout.
-- A notification with a `data.tag` replaces the previous notification with that
-  tag. A `clear_notification` message with the same `data.tag` clears it.
-- Turning **Receive notifications** off keeps the saved connection for later.
-- **Display time** under **Settings** > **Notifications** > **TV pop-ups**
-  controls how long a banner stays visible for either service. **Off** keeps Android notifications without showing a
-  pop-up banner.
-- **Disconnect** stops messages and removes the saved Home Assistant sign-in
-  from the TV. It does not sign out of Frigate. Remove the old Mobile App device
-  in Home Assistant if you no longer need it.
-- Home Assistant setup does not change Opah's Frigate alert filters or quiet
-  times. Choose when to send Home Assistant messages in your automations.
+- **Banner time.** In **Settings → Notifications → TV pop-ups**, **Display
+  time** starts at 10 seconds. It applies to both services. **Off** keeps
+  Android notifications without an Opah banner. Frigate alerts get priority.
+- **Message lifetime.** Messages and their buttons expire within five minutes.
+  Set `timeout` in seconds alongside `tag` in the inner `data` section for a
+  shorter lifetime. Reuse a tag to replace a message. Send `clear_notification`
+  as the message with the same tag to clear it.
+- **Button limits.** Opah supports up to three response buttons. Clearing or
+  replacing a message, disconnecting or changing privacy can invalidate them.
+  Opah tries a request once. Check Home Assistant before trying again if
+  you’re unsure what happened. Links, typed replies, Android commands,
+  video and spoken messages aren’t supported.
+- **Quiet time.** **Settings → Notifications → Pause all notifications**
+  pauses both services for 15 minutes or 1 hour. **Resume notifications**
+  ends the pause early. Automations keep running. Missed messages aren’t
+  replayed. Frigate snoozes and schedules apply only to Frigate.
+- **Stop just these messages.** Turn off **Receive notifications** to keep
+  your sign-in. To remove it, choose **Settings → Connections → Home Assistant
+  → Disconnect**. Frigate stays connected. See [how to remove access](security-model.md)
+  if the server was offline.
 
 ## If messages do not appear
 
-Check that Opah shows **Connected** in **Settings** > **Connections** > **Home Assistant**,
-that **Receive notifications** is on, and that Android allows Opah notifications
-and TV pop-ups. Confirm that the automation targets the TV you registered.
+| What you see | What to check |
+| --- | --- |
+| Sign-in won’t open | Check that Android System WebView is enabled on the TV. Sign-ins that redirect to a different website aren’t supported. |
+| No action for the TV | Check that **Mobile App** is enabled and Opah finished signing in. After registering again, check the TV action name in your automations. |
+| No **Listen for a Home Assistant test** | Resume paused notifications. Check **Receive notifications**, Android’s notification permissions for Opah and its Home Assistant channel, then wait for **Connected**. |
+| Local push is disconnected | Leave the TV on. Once Opah reconnects, send a fresh message. Offline messages aren’t queued. If asked to sign in again, disconnect Home Assistant and reconnect it. |
+| **Test message received**, but no banner | Under **Settings → Notifications → TV pop-ups**, check **Display time** and allow Opah to appear over other apps. |
+| A button is missing | Check **Show message details** and **Allow automation buttons**. If the button requires a PIN, set one up first. Send a fresh message. |
+| **Request sent**, but no reminder | Check the saved automation in Home Assistant. Look for a matching action and tag, the delay and the correct TV’s notification action. |
 
-If Home Assistant reports that the device is not connected to local push
-notifications, wait for Opah to reconnect and send a new message. If Opah asks
-you to sign in again, disconnect and reconnect Home Assistant. If you changed
-the TV name or registered a different TV, choose its new action in your
-automations.
-
-See [Privacy and security](security-model.md) for shared-TV settings and removing
-Home Assistant access if the server was unavailable when you disconnected.
+[Opah](../README.md) · [See the setup screens](screenshots.md) · [TV compatibility](compatibility.md)

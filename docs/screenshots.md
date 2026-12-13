@@ -1,127 +1,379 @@
-# Opah 0.7.4 interface gallery
+<a id="opah-074-interface-gallery"></a>
 
-Every image below is a 1920×1080 Android TV screenshot made with fictional
-example data and generated camera scenes. No real camera, account, server, or
-private address appears in the gallery.
+# Using Opah with your TV remote
 
-Explore camera viewing, activity, guided setup, and optional TV notifications.
-The interface uses compact controls and clear remote-focus outlines.
+**Opah 0.7.4** · [Install Opah](installation.md) · [Fix a problem](compatibility.md) · [Protect a shared TV](security-model.md)
 
-## Start and connection states
+The doorbell rang while you were watching a movie. You can check the
+front door, see who pulled into the driveway and keep both recordings
+together. Here’s how it looks on the TV.
 
-| Connecting | Frigate setup on a custom port |
+| I want to… | Start here |
 | --- | --- |
-| <img src="screenshots/01-connecting.png" alt="Opah connecting screen" width="720"> | <img src="screenshots/02-connection-setup.png" alt="Frigate setup with a fictional proxy address and Connect without signing in turned on" width="720"> |
+| See the door now or rewind a few seconds | [Cameras](#cameras-and-navigation) · [Playback](#playback) |
+| Find out who came by earlier | [Activity](#activity) |
+| Keep a recording or put two angles together | [Clips and incidents](#clips) |
+| Watch the door and driveway together | [Camera views and Monitor](#cameras-and-live-views) |
+| See an alert over my movie | [TV alerts and Home Assistant](#optional-tv-notifications) |
+| Connect a service or check a connection | [Guided setup](#connections-and-guided-setup) · [Reconnecting](#start-and-connection-states) |
+| Change the look of Opah or check the server | [Settings](#settings-and-updates) · [Server](#server) |
 
-| Recoverable connection failure |
-| --- |
-| <img src="screenshots/03-connection-recovery.png" alt="Opah offers to reconnect to a fictional unavailable server" width="720"> |
+*All 38 screenshots use fictional data and generated camera scenes.
+Select an image to see it full size. The options you see depend on your
+TV, server version, account and [privacy choices](security-model.md).*
 
 ## Cameras and navigation
 
-| Cameras | Expanded navigation |
-| --- | --- |
-| <img src="screenshots/04-home.png" alt="Opah Cameras grid with fictional camera previews" width="720"> | <img src="screenshots/05-navigation-expanded.png" alt="Opah navigation with Cameras, Activity, Clips, and Settings" width="720"> |
+![The Cameras grid with Front Entry selected and Driveway nearby](screenshots/04-home.png)
 
-## Connections and guided setup
+The tiles are still pictures that refresh. Highlight **Front Entry** and
+press **OK** to watch live. Hold **OK** on a tile to **Refresh preview**,
+**Pin as favorite** or move a favorite earlier in the row.
 
-| Connections | Home Assistant sign-in |
-| --- | --- |
-| <img src="screenshots/27-connections.png" alt="Connections in Settings with Frigate, Home Assistant, Guided setup, and Check setup" width="720"> | <img src="screenshots/31-home-assistant-setup.png" alt="Home Assistant setup with a fictional server and TV name" width="720"> |
+Press **Left** from the grid’s left edge to reach **Activity**, **Clips**
+and **Settings**. In Settings, press **Right** to enter the selected page.
 
-| Choose your services | Choose privacy |
-| --- | --- |
-| <img src="screenshots/28-guided-setup.png" alt="Guided setup offers Frigate, Home Assistant, or both" width="720"> | <img src="screenshots/29-setup-privacy.png" alt="Guided setup reviews message details, preview privacy, and PIN protection" width="720"> |
+<details>
+<summary>Give a camera its own remote button</summary>
 
-| Check setup | Home Assistant choices |
-| --- | --- |
-| <img src="screenshots/30-connection-checks.png" alt="Check setup shows the Frigate connection result, Home Assistant status, and Check again and Done actions" width="720"> | <img src="screenshots/32-home-assistant-options.png" alt="Separate Home Assistant notification, message-detail, picture, and automation-button choices" width="720"> |
+If your button-mapping app can open links, assign a button to
+`opah://live/driveway`. Replace `driveway` with the exact camera name in
+Frigate. Opah needs a saved connection and permission to view that camera.
+Test the button from the TV’s Home screen. Keep account details out of the link.
 
-| Pause both notification sources |
-| --- |
-| <img src="screenshots/33-notification-pause.png" alt="Shared notification pause with 15-minute, one-hour, and Resume controls" width="720"> |
+</details>
 
-## Cameras and live views
+<details>
+<summary>See the menu and learn what hiding a camera does</summary>
 
-| Create a camera view | Birdseye playback |
-| --- | --- |
-| <img src="screenshots/06-cameras.png" alt="Opah camera-view picker with camera selections and a Next action" width="720"> | <img src="screenshots/07-birdseye.png" alt="Opah full-screen Birdseye playback with an example four-camera view" width="720"> |
+![The open side menu names Cameras, Activity, Clips and Settings](screenshots/05-navigation-expanded.png)
 
-| Four-camera view | Camera controls |
-| --- | --- |
-| <img src="screenshots/21-camera-group-view.png" alt="Opah showing four fictional cameras together" width="720"> | <img src="screenshots/24-camera-controls.png" alt="Opah movement, zoom, and saved-position controls for a fictional camera" width="720"> |
+**Hide from Cameras** tidies the grid. Anyone with access can still reach
+that camera elsewhere. Use [Private cameras](security-model.md#in-everyday-terms)
+to require a PIN. **Restore** on Cameras brings hidden tiles back and
+resets your pinned favorites, including pinned views.
 
-| Monitor |
-| --- |
-| <img src="screenshots/26-monitor.png" alt="Opah Monitor with fictional camera previews and compact viewing controls" width="720"> |
-
-## Activity
-
-| New activity | Selected activity |
-| --- | --- |
-| <img src="screenshots/08-review.png" alt="Opah New activity page with two fictional alerts" width="720"> | <img src="screenshots/09-review-detail.png" alt="Opah activity details with the Play recording action focused" width="720"> |
-
-| History | Search |
-| --- | --- |
-| <img src="screenshots/19-activity-history.png" alt="Opah History with camera, date and time choices and example recording periods" width="720"> | <img src="screenshots/20-activity-search.png" alt="Opah activity search with an example vehicle result" width="720"> |
-
-| Find similar activity |
-| --- |
-| <img src="screenshots/37-similar-activity.png" alt="Visual activity search showing Similar to Person and fictional matching activity" width="720"> |
-
-## Clips
-
-| Saved recordings | Incidents |
-| --- | --- |
-| <img src="screenshots/22-saved-recordings.png" alt="Opah Clips page with fictional recording previews" width="720"> | <img src="screenshots/23-incidents.png" alt="Opah Incidents page grouping two fictional recordings" width="720"> |
+</details>
 
 ## Playback
 
-| Live playback | Recorded playback |
+![A live camera with the playback controls open along the bottom of the picture](screenshots/10-live-playback.png)
+
+**Just missed the visitor?** Press **OK** to bring up hidden controls.
+Choose **30 seconds earlier**. If Frigate recorded that moment, the short
+replay ends back at live video. For an earlier time, use [History](#activity).
+
+**Back** hides visible controls. Press **Back** again to leave standard
+playback. [Another live connection](compatibility.md#another-live-connection)
+has its own controls and exits directly when no dialog is open.
+
+<details>
+<summary>Save a picture or start recording now</summary>
+
+During live video, press **OK** to show the controls. Look under **More
+playback actions** if needed. **Share snapshot** sends a still image to an app
+you choose. Check what’s in the picture and who can see it before sharing.
+
+With administrator access on a compatible Frigate 0.18 server, choose
+**Start recording** to capture what’s happening. Choose **Stop recording**
+when you’re finished.
+
+</details>
+
+<details>
+<summary>Move through a recording or keep the door in the corner of the TV</summary>
+
+On a recording, move to the timeline and use **Left** or **Right** to jump
+10 seconds. Choose **Next activity** when available to move to the next
+recording in the list you opened.
+
+![Recorded video showing the timeline, playback position and seek controls](screenshots/11-recorded-playback.png)
+
+On supported TVs running Android TV 14 or newer, choose **Picture-in-picture**
+during live playback. Switch back to your movie. To keep a two-camera view
+in the corner, wait for both cameras to start playing first.
+
+![A small camera window over a larger TV picture](screenshots/17-picture-in-picture.png)
+
+</details>
+
+## Activity
+
+**Which camera saw the visitor?** Open **Activity → New** and highlight
+the **Front Entry** item. The panel on the right shows what Frigate
+detected. Press **Right** to reach the actions, then choose **Play recording**.
+Press **Left** to return to the list.
+
+![A person at Front Entry and a car in the driveway appear in New, with Play recording selected](screenshots/09-review-detail.png)
+
+**Mark reviewed** moves an item to **Reviewed**. You can mark it unreviewed
+again. To change how Opah marks watched items, choose **Options → Mark
+after playback** or **Mark manually**.
+
+**Want to keep the video?** Press **Right** on the item and move **Down**
+to **Save recording**. If you want the driveway too, choose [**Save all
+camera angles**](#clips) instead. It includes the starting camera.
+
+| What you remember | Where to look |
 | --- | --- |
-| <img src="screenshots/10-live-playback.png" alt="Opah live playback with a compact glass heading and control shelf" width="720"> | <img src="screenshots/11-recorded-playback.png" alt="Opah recorded playback with timeline and seek controls" width="720"> |
+| “It happened around ten.” | **Activity → History**. Choose a camera and **Date & time** in the TV’s time zone. Try **Earlier** or **Later** if that hour is empty. |
+| “There was a car.” | **Activity → Search**. Enter `car` and play a result. [Frigate search must be available and ready.](compatibility.md#activity-search) |
+| “I’ve seen that person before.” | On an item with a detected object, choose **Find similar activity**. The results are visual matches. Check the recordings to decide for yourself. |
+| “Something moved by the gate.” | On supported Frigate 0.18 servers, use **Find motion near here** in History. Pick the part of the picture you want to check. |
+| “I just want to catch up.” | When **Highlights** appears on **Cameras**, choose **Play highlights** to watch recent recordings in sequence. |
 
-| Picture-in-picture |
-| --- |
-| <img src="screenshots/17-picture-in-picture.png" alt="Opah live camera in Android TV picture-in-picture mode over a neutral documentation backdrop" width="720"> |
+<details>
+<summary>Compare New, History, Search and visual matches</summary>
 
-## Server
+![New activity with a filter for narrowing the list to a camera or time](screenshots/08-review.png)
 
-| Performance | Storage |
+![History showing the selected camera and which periods have recordings](screenshots/19-activity-history.png)
+
+![A search for car returns a Driveway result at 10:38 AM](screenshots/20-activity-search.png)
+
+**Similar to…** shows the starting item. Change the filters to narrow
+the matches, or enter a description to start a new text search.
+
+![Search results with Similar to Person identifying the starting item](screenshots/37-similar-activity.png)
+
+</details>
+
+## Clips
+
+![Clips lists Front Entry package and Driveway visitor, both saved at 11:37 AM](screenshots/22-saved-recordings.png)
+
+**Clips → Recordings** holds the videos you saved on the Frigate server.
+Choose a recording and press **OK** to play it. If it still says **Saving**,
+give Frigate time to finish and choose **Refresh**.
+
+**Want both sides of the delivery?** If your Frigate 0.18 server supports
+it and the event has a recording, open the Front Entry item in **Activity**.
+Press **Right**, then **Down** to **Save all camera angles**. Add Driveway
+and select **Save 2 angles**. Check **Clips** before repeating a save if you lost the connection.
+
+<details>
+<summary>Group recordings into an incident or share a copy</summary>
+
+An incident keeps related recordings together. On a compatible Frigate
+0.18 server with administrator access, open **Clips → New incident**.
+Give it a name and an optional description. The new group starts empty.
+
+Under **Recordings**, press **Right** on a recording, choose **Add to incident** and
+pick that incident. Repeat for the other recording. For a recording already
+in a group, choose **Change incident**. To remove it from the group and
+keep the video, choose **No incident**.
+
+![Clips on the Incidents tab with two recordings grouped together](screenshots/23-incidents.png)
+
+- Choose **Share recording** to send a copy to a compatible app on the TV.
+  Check the picture and destination first. [What happens to shared video](security-model.md#information-kept-on-the-tv)
+- To ungroup recordings, choose **Delete incident only**. **Delete incident
+  and recordings** also removes the videos from Frigate. Deletion is permanent.
+
+</details>
+
+## Cameras and live views
+
+**Two cameras, one screen.** On **Cameras**, choose **New view**. Select
+two to four cameras, choose **Next: name this view**, enter a name like
+`Outside` and choose **Save view**. Open **Views** and select your view.
+The cameras play together, muted. Try two first if your TV struggles with four.
+
+![A live view with four cameras arranged in a grid](screenshots/21-camera-group-view.png)
+
+To start here each time, choose **Settings → Cameras & playback → Open
+Opah to** and select the view. You can choose a single camera instead.
+
+### Monitor
+
+With two to four cameras available, choose **Monitor** on **Cameras** to start
+in **Calm**. If you have more cameras, select two to four and choose
+**Start Monitor mode**. To use an existing view,
+hold **OK** on it and choose **Start Monitor mode**.
+
+| Preset | What you’ll see |
 | --- | --- |
-| <img src="screenshots/12-information-performance.png" alt="Opah Server performance tab with fictional Frigate values" width="720"> | <img src="screenshots/13-information-storage.png" alt="Opah Server storage dashboard with fictional usage values" width="720"> |
+| **Fixed** | Keep the still grid on screen without automatic switches. |
+| **Calm** | See still previews until an alert brings one camera live, then return to the grid. |
+| **Active** | Bring detections forward as well as alerts. |
+| **Patrol** | Cycle through still previews and bring detections and alerts live. |
+
+![Monitor showing a quiet grid of previews and controls for the current session](screenshots/26-monitor.png)
+
+If you see **Allow sleep**, press **OK** on it to switch to **Stay awake**
+for this session. **Timer** ends Monitor after 30, 60 or 120 minutes.
+Choose **Never** to leave it running.
+Your TV’s own power settings can still put it in standby.
+
+<details>
+<summary>See the view picker, Birdseye and camera controls</summary>
+
+![Create camera view with a camera list and the next step to name the view](screenshots/06-cameras.png)
+
+**Birdseye** is a combined picture made by Frigate. It needs a playable
+Birdseye stream and access to all the cameras it can show.
+[Why a view may be missing](compatibility.md#camera-groups-and-controls)
+
+![Birdseye combining four camera pictures into a single video](screenshots/07-birdseye.png)
+
+For a compatible movable camera, hold **OK** on its preview and choose
+**Camera controls**. Available controls depend on the camera and your
+access. Physical camera testing is still pending.
+
+![Example movement, zoom and preset controls for a fictional camera](screenshots/24-camera-controls.png)
+
+</details>
 
 ## Optional TV notifications
 
-Passive Frigate alerts remain the default. These examples show the additional
-controls available after enabling interactive alerts or Home Assistant
-automation buttons. A Home Assistant button can require a PIN based on your
-Opah settings and the notification.
+[Turn on TV alerts](installation.md#optional-tv-alerts) to see activity
+over other apps. Normally your remote keeps controlling your show.
 
-| Interactive Frigate alert | Home Assistant message |
-| --- | --- |
-| <img src="screenshots/34-interactive-alert.png" alt="Fictional person alert with recording, live camera, and snooze controls" width="720"> | <img src="screenshots/35-home-assistant-message.png" alt="Fictional laundry notification with optional response buttons over a TV backdrop" width="720"> |
+![A Front Entry alert offers Watch recording, Live camera and Snooze 15 min](screenshots/34-interactive-alert.png)
 
-| Recording preview |
-| --- |
-| <img src="screenshots/36-recording-preview.png" alt="A generated camera scene playing in the optional muted recording preview with playback controls" width="720"> |
+To act on the pop-up, open **Settings → Notifications → Frigate alerts
+→ Customize Frigate alerts → Preview**. Turn on **Interactive Frigate alerts**.
+When an alert appears, press **Down**, move with **Left** or **Right**, then
+press **OK**. **Back** closes the alert.
+
+- **Snooze 15 min** quiets that camera.
+- **Settings → Notifications → Pause all notifications** quiets Frigate and
+  Home Assistant for 15 minutes or 1 hour. Choose **Resume notifications**
+  to end it early. Paused messages won’t replay.
+
+<details>
+<summary>Watch a recording inside an alert or answer a Home Assistant message</summary>
+
+With interactive alerts on, choose **Photo and details** and enable
+**Recording previews in alerts** under **Preview**. When **Preview recording**
+appears, select it. The clip starts muted. [Check what other viewers can see](security-model.md)
+
+![A recording playing in a small pop-up with controls, over the main program](screenshots/36-recording-preview.png)
+
+A [Home Assistant automation](home-assistant.md#pictures-and-buttons) can offer
+**Remind me later**. Choose **Send request** to confirm. The automation decides
+when to send the next message.
+
+![A fictional laundry message offers two responses](screenshots/35-home-assistant-message.png)
+
+![The shared notification pause screen with options for a short break](screenshots/33-notification-pause.png)
+
+</details>
+
+## Connections and guided setup
+
+Open **Settings → Connections** to add a service. If something stopped
+working, choose **Check setup** first. Look for **Needs attention** beside
+the affected service and use its management option before checking again.
+
+![Check setup shows separate results for Frigate and Home Assistant and the Check again button](screenshots/30-connection-checks.png)
+
+<details>
+<summary>Walk through setup and privacy choices</summary>
+
+If you left partway through, choose **Resume setup**. Once both services
+are saved and setup is complete, select either service directly.
+
+[Set up Frigate](installation.md#connect-to-frigate) or
+[connect Home Assistant](home-assistant.md#connect-your-tv). Each connection
+can be saved separately. **Both** lets you choose which one to do first.
+
+![Connections with Frigate, Home Assistant, Guided setup and Check setup](screenshots/27-connections.png)
+
+![Choose services with Frigate, Home Assistant and Both available](screenshots/28-guided-setup.png)
+
+![Home Assistant setup with fields for the server address and TV name](screenshots/31-home-assistant-setup.png)
+
+![Choose privacy with text-only alerts, hidden message details and PIN options](screenshots/29-setup-privacy.png)
+
+![Home Assistant message settings separate details, pictures and response buttons](screenshots/32-home-assistant-options.png)
+
+</details>
+
+## Start and connection states
+
+<details>
+<summary>What if Opah can’t reconnect?</summary>
+
+Wait while Opah contacts the saved server. If the connection fails, check
+that the server is reachable from the TV’s network before trying again.
+
+![Opah connecting to the saved server](screenshots/01-connecting.png)
+
+![A failed connection with options to retry or change the connection](screenshots/03-connection-recovery.png)
+
+The example below is for an existing **trusted private network** with
+no login. Use your signed-in Frigate address for normal setup.
+[What the connection choices mean](installation.md#connect-to-frigate)
+
+![The optional no-login connection on a fictional private server with a custom port](screenshots/02-connection-setup.png)
+
+</details>
 
 ## Settings and updates
 
-| Camera playback choices |
-| --- |
-| <img src="screenshots/38-playback-settings.png" alt="Troubleshoot playback settings with automatic connection recovery off" width="720"> |
+<details>
+<summary>Change the theme, lock a camera or check for updates</summary>
 
-| Settings | Up to date |
-| --- | --- |
-| <img src="screenshots/14-settings.png" alt="Opah Settings with categories beside the Privacy pane and its Create PIN action" width="720"> | <img src="screenshots/25-update.png" alt="Opah About and updates page with the installed version and update status" width="720"> |
+Use **Settings → Appearance** to try **High contrast**, **Reduce motion**
+or **Reduce transparency**. Choose a custom theme to adjust colors.
 
-| Custom color example | Playback diagnostics |
-| --- | --- |
-| <img src="screenshots/15-custom-theme.png" alt="Opah Customize theme page with an example television color" width="720"> | <img src="screenshots/16-diagnostics.png" alt="Opah Playback diagnostics page with fictional stream and decoder details" width="720"> |
+![Custom theme with a sample color and preview](screenshots/15-custom-theme.png)
+
+Use **Settings → Privacy** to [choose what the PIN protects](security-model.md#in-everyday-terms).
+
+![Privacy settings with Create PIN selected](screenshots/14-settings.png)
+
+Find the installed version under **Settings → About & updates**.
+[How to update](installation.md#update-opah)
+
+![About and updates showing the installed version and update status](screenshots/25-update.png)
+
+</details>
+
+<details>
+<summary>Investigate a camera that won’t play</summary>
+
+Open **Settings → Cameras & playback → Troubleshoot playback**.
+Start with [Check camera compatibility](compatibility.md#camera-video-formats).
+**Playback diagnostics** shows the stream and the limits the TV reports.
+
+![Troubleshoot playback with automatic connection recovery turned off](screenshots/38-playback-settings.png)
+
+![Playback diagnostics showing example stream and decoder information](screenshots/16-diagnostics.png)
+
+</details>
+
+## Server
+
+<details>
+<summary>Check how busy Frigate is and how much space recordings use</summary>
+
+With Frigate connected, open **Settings → Connections → Frigate → Server info**. **Performance** shows the
+workload Frigate reports. **Storage** shows recording space on the server.
+To fix a connection, open **Settings → Connections**.
+
+**Mode** on **Cameras** is a separate control available on supported Frigate
+0.18 setups. An administrator who changes it changes how Frigate operates
+for everyone. To reverse a recent change, look for **Undo last mode change**.
+[Monitor presets](#monitor) affect viewing on this TV.
+
+![Performance showing example Frigate and camera workload figures](screenshots/12-information-performance.png)
+
+![Storage showing recording space used on the Frigate server](screenshots/13-information-storage.png)
+
+</details>
 
 ## About
 
-| Project information and disclosures |
-| --- |
-| <img src="screenshots/18-about.png" alt="Opah Project information with privacy and project disclosures" width="720"> |
+<details>
+<summary>Find the project information on your TV</summary>
+
+Open **Settings → About & updates → Project information** for privacy
+information, credits and disclosures.
+
+![Opah’s project information and disclosures on the TV](screenshots/18-about.png)
+
+</details>
+
+[Back to the guide](#using-opah-with-your-tv-remote) · [Opah](../README.md) · [Help with your TV](compatibility.md)
