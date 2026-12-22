@@ -27,6 +27,8 @@ data class PlaybackRequest(
     val recordingSaveKey: String? = null,
     val returnToLiveCameraName: String? = null,
     val stretchPreferenceKey: String? = cameraName,
+    val historyClock: HistoryClock? = null,
+    val receiveOnlyWebRtc: Boolean = false,
 )
 
 const val BIRDSEYE_STRETCH_PREFERENCE_KEY = "__opah_birdseye__"

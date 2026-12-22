@@ -29,14 +29,24 @@ internal class AuthenticatedHttpLive(
     refreshAuthorization: suspend () -> Boolean = { isAuthorized() },
     val localTransport: LocalHttpLiveTransport? = null,
     val withoutSignIn: Boolean = false,
+    private val proxyClient: OkHttpClient? = null,
+    private val talkAllowed: () -> Boolean = { false },
+    private val inspectSpeaker: suspend () -> Set<String> = { emptySet() },
 ) {
     private val authorizationCheck = isAuthorized
     private val refreshCheck = refreshAuthorization
     private val closed = java.util.concurrent.atomic.AtomicBoolean()
     val isAuthorized: () -> Boolean = { !closed.get() && authorizationCheck() }
     val refreshAuthorization: suspend () -> Boolean = { !closed.get() && refreshCheck() && !closed.get() }
+    fun canTalk() = isAuthorized() && talkAllowed()
+    suspend fun speakerCodecs(): Set<String> {
+        if (!canTalk()) return emptySet()
+        val codecs = inspectSpeaker()
+        return if (canTalk()) codecs else emptySet()
+    }
     fun clientFor(authenticatedClient: OkHttpClient): OkHttpClient = when {
         localTransport != null -> localTransport.client
+        proxyClient != null -> proxyClient
         withoutSignIn -> authenticatedClient.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
         else -> authenticatedClient
     }
@@ -45,16 +55,17 @@ internal class AuthenticatedHttpLive(
 }
 
 /** Only configured origins and discovered named sources; local candidates still need a pinned transport. */
-internal fun httpLiveUri(baseUrl: String, streamName: String): String? {
+internal fun httpLiveUri(baseUrl: String, streamName: String, webRtc: Boolean = false): String? {
     if (!Regex("[A-Za-z0-9_.-]{1,160}").matches(streamName)) return null
     val base = baseUrl.toHttpUrlOrNull() ?: return null
+    if (webRtc && (!base.isHttps || base.port == 5000)) return null
     if (((base.scheme != "https" || base.port == 5000) && !isLocalLiveCandidate(base)) ||
         base.username.isNotEmpty() || base.password.isNotEmpty() || base.query != null || base.fragment != null ||
         baseUrl.any { it <= ' ' || it == '\\' } ||
         base.pathSegments.any { '/' in it || '\\' in it }
     ) return null
     return base.newBuilder()
-        .addPathSegments("live/mse/api/ws")
+        .addPathSegments(if (webRtc) "live/webrtc/api/ws" else "live/mse/api/ws")
         .addQueryParameter("src", streamName)
         .build().toString()
 }

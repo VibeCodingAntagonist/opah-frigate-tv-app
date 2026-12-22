@@ -76,6 +76,8 @@ internal data class HomeAssistantSession(
     val showDetails: Boolean = false,
     val showImages: Boolean = false,
     val allowActions: Boolean = false,
+    val allowClips: Boolean = false,
+    val speech: HomeAssistantSpeech = HomeAssistantSpeech.OFF,
 ) {
     override fun toString(): String = "HomeAssistantSession([redacted])"
 }
@@ -142,6 +144,8 @@ internal sealed interface HomeAssistantMessage {
         val image: String? = null, val actions: List<HomeAssistantNotificationAction> = emptyList(),
         val lifetimeMillis: Long = HA_NOTICE_MAX_LIFETIME_MILLIS,
         val actionData: JsonObject = JsonObject(emptyMap()),
+        val video: String? = null,
+        val spoken: Boolean = false,
     ) : HomeAssistantMessage {
         override fun toString(): String = "HomeAssistantMessage.Show([redacted])"
     }
@@ -150,7 +154,26 @@ internal sealed interface HomeAssistantMessage {
 }
 
 internal const val HA_NOTICE_MAX_LIFETIME_MILLIS = 300_000L
-internal data class HomeAssistantNotificationAction(val id: String, val title: String, val authenticationRequired: Boolean = false) {
+internal enum class HomeAssistantLocalAction { PLAY_CLIP, READ_ALOUD }
+
+internal enum class HomeAssistantSpeech(val label: String, private val quietStart: Int? = null, private val quietEnd: Int = 0) {
+    OFF("Off"),
+    ON_REQUEST("Only when I choose"),
+    EARLY("Automatic • Quiet 9 PM to 7 AM", 21, 7),
+    STANDARD("Automatic • Quiet 10 PM to 8 AM", 22, 8),
+    LATE("Automatic • Quiet 11 PM to 9 AM", 23, 9);
+
+    val automatic: Boolean get() = quietStart != null
+    fun permitsAutomatic(hour: Int): Boolean = quietStart != null && hour in quietEnd until quietStart
+}
+internal data class HomeAssistantNotificationAction(
+    val id: String,
+    val title: String,
+    val authenticationRequired: Boolean = false,
+    val link: HomeAssistantLink? = null,
+    val local: HomeAssistantLocalAction? = null,
+) {
+    val isReply: Boolean get() = id == "REPLY"
     override fun toString(): String = "HomeAssistantNotificationAction([redacted])"
 }
 
@@ -176,26 +199,40 @@ internal fun parseHomeAssistantDelivery(event: JsonObject): HomeAssistantDeliver
     val raw = event.string("message") ?: return HomeAssistantDelivery(confirm, HomeAssistantMessage.Ignore)
     if (raw == "clear_notification") return HomeAssistantDelivery(confirm,
         tag?.let(HomeAssistantMessage::Clear) ?: HomeAssistantMessage.Ignore)
-    if (raw.startsWith("command_") || raw in setOf("TTS", "request_location_update") || raw.isBlank()) {
+    if (raw.startsWith("command_") || raw == "request_location_update" || raw.isBlank()) {
         return HomeAssistantDelivery(confirm, HomeAssistantMessage.Ignore)
     }
+    val text = if (raw == "TTS") {
+        (data?.get("tts_text") as? JsonPrimitive)?.takeIf { it.isString }?.content?.safeNotificationText(1_500)
+            ?.takeIf { it.isNotBlank() } ?: return HomeAssistantDelivery(confirm, HomeAssistantMessage.Ignore)
+    } else raw.safeNotificationText(1_500)
     val title = event.string("title").orEmpty().safeNotificationText(160).ifBlank { "Home Assistant" }
     val actions = (data?.get("actions") as? JsonArray).orEmpty().take(16).mapNotNull { value ->
         val action = value as? JsonObject ?: return@mapNotNull null
-        val id = action.string("action")?.takeIf { it.matches(Regex("[A-Za-z0-9_.:-]{1,128}")) && it !in setOf("URI", "REPLY") }
+        val id = action.string("action")?.takeIf { it.matches(Regex("[A-Za-z0-9_.:-]{1,128}")) }
             ?: return@mapNotNull null
-        if (action["uri"] != null || action["behavior"] != null || id.startsWith("command_")) return@mapNotNull null
+        if (action["behavior"] != null || id.startsWith("command_")) return@mapNotNull null
+        val link = if (id == "URI") {
+            action.string("uri")?.let(HomeAssistantLink::parse) ?: return@mapNotNull null
+        } else {
+            if (action["uri"] != null) return@mapNotNull null
+            null
+        }
+        val requiresPin = action["authenticationRequired"]?.let {
+            (it as? JsonPrimitive)?.booleanOrNull ?: return@mapNotNull null
+        } ?: false
         val label = action.string("title")?.safeNotificationText(48)?.replace('\n', ' ')?.takeIf(String::isNotBlank)
             ?: return@mapNotNull null
-        HomeAssistantNotificationAction(id, label, (action["authenticationRequired"] as? JsonPrimitive)?.booleanOrNull == true)
-    }.distinctBy { it.id }.take(3)
+        HomeAssistantNotificationAction(id, label, requiresPin, link)
+    }.distinctBy { it.link?.destinationKey ?: it.id }.take(3)
     val lifetime = (data?.get("timeout") as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
         ?.coerceAtMost(300)?.times(1_000) ?: HA_NOTICE_MAX_LIFETIME_MILLIS
     val extra = (data?.get("action_data") as? JsonObject)?.takeIf { it.size <= 16 && it.toString().length <= 2_048 }
         ?: JsonObject(emptyMap())
     return HomeAssistantDelivery(confirm, HomeAssistantMessage.Show(tag ?: UUID.randomUUID().toString(), title,
-        raw.safeNotificationText(1_500), data?.string("image")?.takeIf { it.length in 1..2_048 && it.none(Char::isISOControl) },
-        actions, lifetime, extra))
+        text, data?.string("image")?.takeIf { it.length in 1..2_048 && it.none(Char::isISOControl) },
+        actions, lifetime, extra, data?.string("video")?.takeIf(::isHomeAssistantClipPath),
+        spoken = raw == "TTS" && text.length <= 500))
 }
 
 internal fun JsonObject.string(key: String): String? = runCatching { this[key]?.jsonPrimitive?.contentOrNull }.getOrNull()

@@ -5,6 +5,7 @@ import android.view.View
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import app.opah.tv.playback.compatibility.PlaybackAttemptId
 
 /** Exact-generation bridge from the process compatibility backend to one black-backed PlayerView. */
 internal class PlayerViewMedia3VideoOutputTarget(
@@ -13,6 +14,7 @@ internal class PlayerViewMedia3VideoOutputTarget(
     private val onDetached: (ExoPlayer) -> Unit,
 ) : Media3VideoOutputTarget {
     private var attachedPlayer: ExoPlayer? = null
+    private var attachedAttemptId: PlaybackAttemptId? = null
     private var attachedGeneration: Long? = null
     private var highestDetachedGeneration: Long = 0L
 
@@ -22,7 +24,9 @@ internal class PlayerViewMedia3VideoOutputTarget(
         conceal()
     }
 
-    override fun attach(player: Player, outputGeneration: Long) {
+    fun isAttachedTo(attemptId: PlaybackAttemptId?): Boolean = attemptId != null && attachedAttemptId == attemptId
+
+    override fun attach(player: Player, attemptId: PlaybackAttemptId, outputGeneration: Long) {
         val exoPlayer = player as? ExoPlayer ?: run {
             if (attachedGeneration == null) conceal()
             return
@@ -34,6 +38,7 @@ internal class PlayerViewMedia3VideoOutputTarget(
             return
         }
         attachedPlayer = exoPlayer
+        attachedAttemptId = attemptId
         attachedGeneration = outputGeneration
         playerView.player = exoPlayer
         playerView.visibility = View.VISIBLE
@@ -54,6 +59,7 @@ internal class PlayerViewMedia3VideoOutputTarget(
 
         conceal()
         attachedPlayer = null
+        attachedAttemptId = null
         attachedGeneration = null
         highestDetachedGeneration = maxOf(highestDetachedGeneration, outputGeneration)
         onDetached(exoPlayer)

@@ -18,11 +18,13 @@ import app.opah.tv.playback.compatibility.AudioMode
 import app.opah.tv.playback.compatibility.AuthorizingPlaybackRouteGateway
 import app.opah.tv.playback.compatibility.CompatibilityIdentityDomain
 import app.opah.tv.playback.compatibility.CompatibilityIdentityFactory
+import app.opah.tv.playback.compatibility.CompatibilityIdentityKey
 import app.opah.tv.playback.compatibility.CurrentPlaybackAccess
 import app.opah.tv.playback.compatibility.DecoderMode
 import app.opah.tv.playback.compatibility.KnownPlaybackSource
 import app.opah.tv.playback.compatibility.MonotonicCoroutinePlaybackDeadlineScheduler
 import app.opah.tv.playback.compatibility.PlaybackAccessGuard
+import app.opah.tv.playback.compatibility.PlaybackAttemptBudget
 import app.opah.tv.playback.compatibility.PlaybackCameraAuthorization
 import app.opah.tv.playback.compatibility.PlaybackCandidatePlanner
 import app.opah.tv.playback.compatibility.PlaybackCandidate
@@ -31,6 +33,7 @@ import app.opah.tv.playback.compatibility.PlaybackCompatibilityContext
 import app.opah.tv.playback.compatibility.PlaybackCompatibilityIdentity
 import app.opah.tv.playback.compatibility.PlaybackCompatibilitySessionRunner
 import app.opah.tv.playback.compatibility.PlaybackCompatibilitySessionSnapshot
+import app.opah.tv.playback.compatibility.PlaybackCompatibilityState
 import app.opah.tv.playback.compatibility.PlaybackElapsedRealtimeClock
 import app.opah.tv.playback.compatibility.PlaybackMediaMetadata
 import app.opah.tv.playback.compatibility.PlaybackPurpose
@@ -52,9 +55,12 @@ import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -124,6 +130,7 @@ internal class SingleLivePlaybackCoordinator(
         clock = clock,
     )
     private val sessionMutex = Mutex()
+    private val fallbackHistory = SingleLiveFallbackHistory()
     @Volatile
     private var activeSession: SingleLivePlaybackSession? = null
 
@@ -138,6 +145,7 @@ internal class SingleLivePlaybackCoordinator(
         purpose: PlaybackPurpose = PlaybackPurpose.SINGLE_LIVE,
         automaticAlternativeEnabled: () -> Boolean = { false },
         prepareAlternative: (suspend (SingleLivePlaybackRequestId, String) -> app.opah.tv.playback.AuthenticatedHttpLive?)? = null,
+        compatibilityCheck: Boolean = false,
     ): SingleLivePlaybackRequestId {
         require(purpose == PlaybackPurpose.SINGLE_LIVE || purpose == PlaybackPurpose.MONITOR) {
             "This coordinator only accepts single-output live playback purposes"
@@ -168,6 +176,7 @@ internal class SingleLivePlaybackCoordinator(
             purpose = purpose,
             automaticAlternativeEnabled = automaticAlternativeEnabled,
             prepareAlternative = prepareAlternative,
+            compatibilityCheck = compatibilityCheck,
         )
         val id = SingleLivePlaybackRequestId("live-${UUID.randomUUID()}")
         synchronized(requestLock) {
@@ -188,15 +197,25 @@ internal class SingleLivePlaybackCoordinator(
         val request = synchronized(requestLock) { requests[requestId] }
             ?: error("This live camera request has expired")
         val materialized = materialize(request, videoOnly)
-        val knownGood = if (request.useSavedStrategyFirst) {
-            runCatching { strategyStore.load(materialized.context.identity) }.getOrNull()
-        } else {
-            null
+        val identity = materialized.context.identity
+        val temporarySource = if (identity.purpose == PlaybackPurpose.SINGLE_LIVE && !request.compatibilityCheck) {
+            fallbackHistory.source(identity, clock.elapsedRealtimeMillis())
+        } else null
+        val saved = if (request.useSavedStrategyFirst) {
+            loadRememberedChoice(identity, materialized.preferredScope)
+        } else null
+        val explicit = saved?.takeIf { it.record.identity == identity.explicitChoiceIdentity() }
+        val context = when {
+            request.compatibilityCheck -> materialized.contextFor(identity.explicitChoiceIdentity(), null)
+            explicit != null -> materialized.contextFor(explicit.record.identity, explicit.record.sourceScope)
+            identity.purpose == PlaybackPurpose.SINGLE_LIVE ->
+                materialized.contextFor(identity, materialized.preferredScope)
+            else -> materialized.context
         }
         check(request.revocationEpoch == revocationEpoch.get()) {
             "This live camera request has expired"
         }
-        val plan = PlaybackCandidatePlanner().plan(materialized.context, knownGood)
+        val plan = PlaybackCandidatePlanner().plan(context, saved, temporarySource.takeIf { explicit == null })
         check(plan.candidates.isNotEmpty()) { "No compatible live stream is available" }
 
         val registration = when (val result = videoOutputs.register(output)) {
@@ -225,9 +244,11 @@ internal class SingleLivePlaybackCoordinator(
         activeAlternative.set(ActiveAlternative.fromRunner(runner, request.automaticAlternativeEnabled,
             { stream -> request.prepareAlternative?.invoke(requestId, stream) }, materialized.streamNames))
         lateinit var session: SingleLivePlaybackSession
+        var fallbackObservation: Job? = null
         session = SingleLivePlaybackSession(
             snapshots = runner.snapshots,
             explanationDescriptor = materialized.explanationDescriptor,
+            streamNames = materialized.streamNames,
             beginAction = runner::begin,
             revokeAction = {
                 runner.accessRevoked(
@@ -235,6 +256,7 @@ internal class SingleLivePlaybackCoordinator(
                 )
             },
             closeAction = {
+                fallbackObservation?.cancel()
                 sessionMutex.withLock {
                     if (activeSession !== session) return@withLock
                     try {
@@ -251,6 +273,29 @@ internal class SingleLivePlaybackCoordinator(
                 "This live camera request has expired"
             }
             session.begin()
+            if (context.persistentSourceScope == materialized.preferredScope && explicit == null &&
+                plan.candidates.first().sourceScope == materialized.preferredScope) {
+                fallbackObservation = processScope.launch {
+                    val stable = runner.snapshots.first { snapshot ->
+                        snapshot.state is PlaybackCompatibilityState.Verified ||
+                            snapshot.state is PlaybackCompatibilityState.UnpersistedLive ||
+                            snapshot.state is PlaybackCompatibilityState.Finished
+                    }.state
+                    synchronized(requestLock) {
+                        if (request.revocationEpoch != revocationEpoch.get()) return@synchronized
+                        when (stable) {
+                            is PlaybackCompatibilityState.Verified -> fallbackHistory.clear(identity)
+                            is PlaybackCompatibilityState.UnpersistedLive -> {
+                                val candidate = stable.attempt.candidate
+                                if (!candidate.alternativeConnection && candidate.sourceScope != materialized.preferredScope) {
+                                    fallbackHistory.record(identity, candidate.sourceScope, clock.elapsedRealtimeMillis())
+                                } else if (candidate.sourceScope == materialized.preferredScope) fallbackHistory.clear(identity)
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
             session
         } catch (error: Throwable) {
             try {
@@ -268,15 +313,41 @@ internal class SingleLivePlaybackCoordinator(
         val request = synchronized(requestLock) { requests[requestId] }
             ?: error("This camera request has expired")
         val identity = materialize(request, videoOnly = false).context.identity
+        fallbackHistory.clear(identity)
+        strategyStore.reset(identity.explicitChoiceIdentity())
         strategyStore.reset(identity)
     }
 
     suspend fun loadSavedStrategy(requestId: SingleLivePlaybackRequestId): StoredPlaybackStrategy? {
         val request = synchronized(requestLock) { requests[requestId] }
             ?: error("This camera request has expired")
-        val identity = materialize(request, videoOnly = false).context.identity
-        return strategyStore.load(identity)
+        val materialized = materialize(request, videoOnly = false)
+        return loadRememberedChoice(materialized.context.identity, materialized.preferredScope)
     }
+
+    private suspend fun loadRememberedChoice(
+        identity: PlaybackCompatibilityIdentity,
+        preferredScope: CompatibilityIdentityKey,
+    ): StoredPlaybackStrategy? {
+        suspend fun load(key: PlaybackCompatibilityIdentity): StoredPlaybackStrategy? = try {
+            strategyStore.load(key)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (identity.purpose == PlaybackPurpose.SINGLE_LIVE) {
+            load(identity.explicitChoiceIdentity())?.let { return it }
+        }
+        // Old records have no provenance. Their transport and decoder can still help
+        // when the verified stream matches the current preference.
+        return load(identity)?.takeIf {
+            identity.purpose != PlaybackPurpose.SINGLE_LIVE || it.record.sourceScope == preferredScope
+        }
+    }
+
+    private fun PlaybackCompatibilityIdentity.explicitChoiceIdentity() =
+        copy(appCompatibilityRevision = EXPLICIT_CHECK_COMPATIBILITY_REVISION)
 
     /** Immediately removes route/request material, then asynchronously releases any live owner. */
     fun revokeAll() {
@@ -284,7 +355,10 @@ internal class SingleLivePlaybackCoordinator(
             check(current != Long.MAX_VALUE) { "Playback revocation epoch is exhausted" }
             current + 1L
         }
-        synchronized(requestLock) { requests.clear() }
+        synchronized(requestLock) {
+            requests.clear()
+            fallbackHistory.clear()
+        }
         activeAlternative.set(null)
         routeSource.revokeAll()
         val session = activeSession
@@ -456,6 +530,11 @@ internal class SingleLivePlaybackCoordinator(
                 knownSources = sources,
                 accessGuard = guard,
                 resourcePolicy = resourcePolicy,
+                budget = PlaybackAttemptBudget(
+                    earlyStableVideoProgressMillis = 1_250L.takeIf {
+                        request.purpose == PlaybackPurpose.SINGLE_LIVE && !request.compatibilityCheck
+                    },
+                ),
             ),
             routeSnapshot = TrustedRtspRouteSnapshot(
                 currentAccess = currentAccess,
@@ -467,6 +546,7 @@ internal class SingleLivePlaybackCoordinator(
                 sources = sourcePresentations,
             ),
             streamNames = streamNames,
+            preferredScope = sources.first().persistenceScope,
         )
     }
 
@@ -483,6 +563,7 @@ internal class SingleLivePlaybackCoordinator(
         val purpose: PlaybackPurpose,
         val automaticAlternativeEnabled: () -> Boolean,
         val prepareAlternative: (suspend (SingleLivePlaybackRequestId, String) -> app.opah.tv.playback.AuthenticatedHttpLive?)?,
+        val compatibilityCheck: Boolean,
     )
 
     private data class MaterializedRequest(
@@ -490,7 +571,19 @@ internal class SingleLivePlaybackCoordinator(
         val routeSnapshot: TrustedRtspRouteSnapshot,
         val explanationDescriptor: SingleLiveExplanationDescriptor,
         val streamNames: Map<PlaybackRouteLookup, String>,
-    )
+        val preferredScope: CompatibilityIdentityKey,
+    ) {
+        fun contextFor(identity: PlaybackCompatibilityIdentity, persistentSourceScope: CompatibilityIdentityKey?) =
+            PlaybackCompatibilityContext(
+                identity = identity,
+                knownSources = context.knownSources,
+                accessGuard = context.accessGuard,
+                snapshotRouteId = context.snapshotRouteId,
+                budget = context.budget,
+                resourcePolicy = context.resourcePolicy,
+                persistentSourceScope = persistentSourceScope,
+            )
+    }
 
     internal class ActiveAlternative private constructor(private val sessionId: PlaybackSessionId,
         val enabled: () -> Boolean,
@@ -513,6 +606,7 @@ internal class SingleLivePlaybackCoordinator(
         const val MAX_PREPARED_REQUESTS = 16
         const val MAX_LIVE_SOURCES = 32
         const val SINGLE_LIVE_COMPATIBILITY_REVISION = 2
+        const val EXPLICIT_CHECK_COMPATIBILITY_REVISION = 3
     }
 }
 
@@ -522,10 +616,14 @@ internal class SingleLivePlaybackSession(
     private val beginAction: suspend () -> PlaybackCompatibilitySessionSnapshot,
     private val revokeAction: suspend () -> PlaybackCompatibilitySessionSnapshot,
     private val closeAction: suspend () -> Unit,
+    private val streamNames: Map<PlaybackRouteLookup, String> = emptyMap(),
 ) {
     private val closeMutex = Mutex()
     private var begun = false
     private var closed = false
+
+    fun streamName(candidate: PlaybackCandidate): String? =
+        streamNames[PlaybackRouteLookup(candidate.routeId, candidate.streamId)]
 
     suspend fun begin(): PlaybackCompatibilitySessionSnapshot {
         check(!closed) { "Live playback session is closed" }
@@ -534,8 +632,9 @@ internal class SingleLivePlaybackSession(
         return beginAction()
     }
 
-    fun downgradeExplanation(snapshot: PlaybackCompatibilitySessionSnapshot): String? {
+    fun downgradeNotice(snapshot: PlaybackCompatibilitySessionSnapshot): SingleLiveDowngradeNotice? {
         val candidate = when (val state = snapshot.state) {
+            is PlaybackCompatibilityState.Persisting -> state.attempt.candidate
             is app.opah.tv.playback.compatibility.PlaybackCompatibilityState.Verified ->
                 state.strategyCandidate()
             is app.opah.tv.playback.compatibility.PlaybackCompatibilityState.UnpersistedLive ->
@@ -550,7 +649,7 @@ internal class SingleLivePlaybackSession(
                 }
             else -> null
         }
-        return candidate?.let { singleLiveDowngradeExplanation(it, explanationDescriptor) }
+        return candidate?.let { singleLiveDowngradeNotice(it, explanationDescriptor) }
     }
 
     suspend fun revokeAccess() = withContext(NonCancellable) {
@@ -584,39 +683,40 @@ internal data class SingleLiveSourcePresentation(
     val pixels: Long?,
 )
 
-internal fun singleLiveDowngradeExplanation(
+internal data class SingleLiveDowngradeNotice(
+    val audioUnavailable: Boolean,
+    val videoMessage: String?,
+) {
+    fun message(muted: Boolean): String? =
+        if (audioUnavailable && !muted) "Camera audio is unavailable" else videoMessage
+}
+
+internal fun singleLiveDowngradeNotice(
     candidate: PlaybackCandidate,
     descriptor: SingleLiveExplanationDescriptor,
-): String? {
+): SingleLiveDowngradeNotice? {
     // A remembered strategy should normally be quiet after it has already been accepted and saved.
     if (candidate.origin == CandidateOrigin.KNOWN_GOOD) return null
-    if (
-        descriptor.audioRequested &&
+    val audioUnavailable = descriptor.audioRequested &&
         candidate.audioMode == AudioMode.VIDEO_ONLY &&
         candidate.media.audioCodec != null
-    ) {
-        return "Playing without audio because this TV could not use the camera audio"
-    }
     val selectedSource = descriptor.sources[candidate.sourceScope]
-    if (selectedSource?.preferred == false) {
-        val preferredPixels = descriptor.sources.values.firstOrNull { it.preferred }?.pixels
-        return if (
-            selectedSource.pixels != null &&
-            preferredPixels != null &&
-            selectedSource.pixels < preferredPixels
-        ) {
-            "Using the lower-bandwidth stream on this TV"
-        } else {
-            "Using another camera stream for more reliable playback"
+    val videoMessage = when {
+        selectedSource?.preferred == false -> {
+            val preferredPixels = descriptor.sources.values.firstOrNull { it.preferred }?.pixels
+            if (selectedSource.pixels != null && preferredPixels != null && selectedSource.pixels < preferredPixels) {
+                "Using the lower-bandwidth stream on this TV"
+            } else {
+                "Using another camera stream for more reliable playback"
+            }
         }
+        !descriptor.rtpTcpPreferred && candidate.transportMode == TransportMode.FORCE_RTP_TCP ->
+            "Using RTP over TCP for a more stable connection"
+        candidate.decoderMode == DecoderMode.ALLOW_SOFTWARE -> "Using a compatible decoder on this TV"
+        else -> null
     }
-    if (!descriptor.rtpTcpPreferred && candidate.transportMode == TransportMode.FORCE_RTP_TCP) {
-        return "Using RTP over TCP for a more stable connection"
-    }
-    if (candidate.decoderMode == DecoderMode.ALLOW_SOFTWARE) {
-        return "Using a compatible decoder on this TV"
-    }
-    return null
+    if (!audioUnavailable && videoMessage == null) return null
+    return SingleLiveDowngradeNotice(audioUnavailable, videoMessage)
 }
 
 internal class ActiveSingleLiveRouteSnapshotSource : TrustedRtspRouteSnapshotSource {

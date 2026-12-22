@@ -2,7 +2,7 @@
 
 # Using Opah with your TV remote
 
-**Opah 0.7.4** · [Install Opah](installation.md) · [Fix a problem](compatibility.md) · [Protect a shared TV](security-model.md)
+**Opah 0.8.0** · [Install Opah](installation.md) · [Fix a problem](compatibility.md) · [Protect a shared TV](security-model.md)
 
 The doorbell rang while you were watching a movie. You can check the
 front door, see who pulled into the driveway and keep both recordings
@@ -89,6 +89,10 @@ replay ends back at live video. For an earlier time, use [History](#activity).
 To check the next camera while watching live, show the controls and move
 to **Next** or **Previous**. The label names the camera you’ll open.
 
+On Frigate 0.18, use the **Video stream** gear when your camera offers
+multiple streams. **Playing** marks the stream you’re watching. Open the
+gear again to switch back. The choice applies while you watch that camera.
+
 **Back** hides visible controls. Press **Back** again to leave standard
 playback. [Another live connection](compatibility.md#another-live-connection)
 has its own controls and exits directly when no dialog is open.
@@ -165,6 +169,12 @@ Each hour in **History** is split into 15-minute periods. Choose one labeled
 **Recording available**, then **Play this period**. To keep the available
 footage from that period, choose **Save recording** in the player. You’ll
 find it under **Clips → Recordings**.
+
+On supported Frigate 0.18 servers, choose **Switch camera at this time**
+while a History recording is open. If the second camera has a gap, stay at
+the selected time or choose **Play next recording**. Use **Share time** to
+send the moment to someone with access, or **Export range** to save a
+section of the recording.
 
 ![A search for car returns a Driveway result at 10:38 AM](screenshots/20-activity-search.png)
 
@@ -364,11 +374,10 @@ that the server is reachable from the TV’s network before trying again.
 
 ![A failed connection with options to retry or change the connection](screenshots/03-connection-recovery.png)
 
-The example below is for an existing **trusted private network** with
-no login. Use your signed-in Frigate address for normal setup.
+Choose **Change connection** to correct the saved address or sign-in options.
 [What the connection choices mean](installation.md#connect-to-frigate)
 
-![The optional no-login connection on a fictional private server with a custom port](screenshots/02-connection-setup.png)
+![Frigate connection settings showing the saved server, account and Change connection](screenshots/02-connection-setup.png)
 
 </details>
 

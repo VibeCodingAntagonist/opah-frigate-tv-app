@@ -39,6 +39,7 @@ sealed class PtzCommand(val payload: String) {
 class FrigatePtzWebSocketClient(
     private val httpClient: OkHttpClient,
     private val json: Json = Json,
+    private val clientForProfile: (ConnectionProfile) -> OkHttpClient = { httpClient },
 ) {
     private val lock = Any()
     private val _state = MutableStateFlow(PtzConnectionState())
@@ -62,7 +63,7 @@ class FrigatePtzWebSocketClient(
             connectedProfileUrl = url
             _state.value = PtzConnectionState(PtzConnectionStatus.CONNECTING)
             val request = Request.Builder().url(url).build()
-            socket = httpClient.newWebSocket(request, Listener())
+            socket = clientForProfile(profile).newWebSocket(request, Listener())
         }
     }
 

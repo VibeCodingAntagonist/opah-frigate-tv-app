@@ -105,6 +105,7 @@ import app.opah.tv.playback.compatibility.PlaybackCandidate
 import app.opah.tv.playback.compatibility.TransportMode
 import app.opah.tv.playback.media3.PlayerViewMedia3VideoOutputTarget
 import app.opah.tv.playback.media3.SingleLivePlaybackRequestId
+import app.opah.tv.playback.media3.SingleLiveDowngradeNotice
 import app.opah.tv.playback.media3.DefaultMedia3PlaybackFailureClassifier
 import app.opah.tv.playback.media3.Media3PlaybackFailureEvidenceExtractor
 import kotlinx.coroutines.CancellationException
@@ -350,6 +351,7 @@ fun PlaybackScreen(
     var pipRequested by remember(playbackStateKey) { mutableStateOf(false) }
     var pipError by remember(playbackStateKey) { mutableStateOf<String?>(null) }
     var compatibilityMessage by remember(playbackStateKey) { mutableStateOf<String?>(null) }
+    var liveDowngradeNotice by remember(playbackStateKey) { mutableStateOf<SingleLiveDowngradeNotice?>(null) }
     var compatibilityTestComplete by remember(playbackStateKey) { mutableStateOf(false) }
     var recordedPositionMs by rememberSaveable(playbackStateKey) { mutableLongStateOf(0L) }
     var resumeWhenStarted by rememberSaveable(playbackStateKey) { mutableStateOf(true) }
@@ -425,6 +427,7 @@ fun PlaybackScreen(
         val outputView = playerView ?: return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             compatibilityMessage = null
+            liveDowngradeNotice = null
             val target = PlayerViewMedia3VideoOutputTarget(
                 playerView = outputView,
                 onAttached = { player ->
@@ -457,9 +460,7 @@ fun PlaybackScreen(
             }
             try {
                 liveSession.snapshots.collect { snapshot ->
-                    liveSession.downgradeExplanation(snapshot)?.let { explanation ->
-                        compatibilityMessage = explanation
-                    }
+                    liveDowngradeNotice = liveSession.downgradeNotice(snapshot)
                     when (val state = snapshot.state) {
                         is PlaybackCompatibilityState.Attempting -> {
                             telemetry = telemetry.copy(state = "Finding a compatible stream", safeError = null)
@@ -1011,7 +1012,7 @@ fun PlaybackScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                compatibilityMessage?.let {
+                (compatibilityMessage ?: liveDowngradeNotice?.message(muted))?.let {
                     Text(
                         text = it,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

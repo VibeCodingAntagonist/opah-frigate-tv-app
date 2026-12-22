@@ -150,6 +150,7 @@ internal class NativeMediaBrowserSurface(
     private var pendingBookmark = initialBookmark
     private var pendingFocusMoved = false
     private var updateGeneration = 0
+    private var navigationRevision = 0L
     private var handledPreferredSelectionKey: String? = null
 
     init {
@@ -209,6 +210,8 @@ internal class NativeMediaBrowserSurface(
 
     fun update(state: NativeBrowserUiState) {
         val generation = ++updateGeneration
+        val inputAtStart = navigationRevision
+        fun mayRestore() = generation == updateGeneration && inputAtStart == navigationRevision
         val bookmark = pendingBookmark ?: if (firstUpdate) null else captureBookmark()
         val restoreFocus = pendingBookmark != null || firstUpdate || hasFocus()
         val explicitRestore = (pendingBookmark != null && !pendingFocusMoved) || firstUpdate
@@ -236,19 +239,20 @@ internal class NativeMediaBrowserSurface(
             if (generation != updateGeneration) return@submitList
             firstUpdate = false
             val restore: () -> Unit = {
-                if (generation == updateGeneration) {
+                if (mayRestore()) {
                     if (requestedSelection != null) {
                         list.post {
-                            if (generation == updateGeneration) focusRowKey(list, listAdapter, requestedSelection, 0)
+                            if (mayRestore()) focusRowKey(list, listAdapter, requestedSelection, 0)
                         }
                     } else if (awaitingRows) {
-                        if (restoreFocus && !hasFocus()) post { if (generation == updateGeneration) focusDefault() }
+                        if (restoreFocus && !hasFocus()) post { if (mayRestore()) focusDefault() }
                     } else if (bookmark != null && state.rows.isNotEmpty()) {
-                        restoreBookmarkViews(bookmark, restoreFocus, explicitRestore, generation)
-                    } else if (restoreFocus) post { if (generation == updateGeneration) focusDefault() }
+                        restoreBookmarkViews(bookmark, restoreFocus, explicitRestore, ::mayRestore)
+                    } else if (restoreFocus) post { if (mayRestore()) focusDefault() }
                 }
             }
-            if (preferred != null) select(preferred, restore)
+            val selection = if (inputAtStart == navigationRevision) preferred else selectedKey?.takeIf { it in availableKeys } ?: preferred
+            if (selection != null) select(selection, restore)
             else restore()
         }
     }
@@ -281,13 +285,13 @@ internal class NativeMediaBrowserSurface(
         bookmark: NativeMediaBrowserBookmark,
         requestFocus: Boolean,
         explicit: Boolean,
-        generation: Int,
+        mayRestore: () -> Boolean,
     ) {
         restoreAnchor(list, listAdapter, bookmark.listAnchor)
         restoreAnchor(detailActions, actionAdapter, bookmark.detailAnchor)
         // Restoring focus before RecyclerView applies the anchor would replace its exact offset.
         doOnPreDraw {
-            if (generation != updateGeneration || !requestFocus) return@doOnPreDraw
+            if (!mayRestore() || !requestFocus) return@doOnPreDraw
             val focused = activity.currentFocus
             if (!explicit && focused != null && focused !== this && !isAncestorOf(focused)) return@doOnPreDraw
             when (bookmark.pane) {
@@ -343,7 +347,10 @@ internal class NativeMediaBrowserSurface(
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> true
             else -> false
         }
-        if (trackIntent) rememberLoadingFocusIntent()
+        if (trackIntent) {
+            navigationRevision++
+            rememberLoadingFocusIntent()
+        }
         val handled = dispatchContentKeyEvent(event)
         if (trackIntent) rememberLoadingFocusIntent()
         return handled
@@ -434,8 +441,16 @@ internal class NativeMediaBrowserSurface(
     }
 
     fun focusDetailActions(): Boolean {
-        val target = firstFocusableChild(detailActions) ?: return false
-        target.requestFocus()
+        val key = selectedKey ?: return false
+        val rows = currentState.details[key]?.actions.orEmpty()
+        val first = rows.firstOrNull { it.focusable }?.key ?: return false
+        fun focus() = detailActions.findViewWithTag<View>(first)?.requestFocus() == true
+        if (focus()) return true
+        val revision = navigationRevision
+        detailActions.scrollToPosition(rows.indexOfFirst { it.key == first })
+        detailActions.doOnPreDraw {
+            if (selectedKey == key && revision == navigationRevision && list.hasFocus()) focus()
+        }
         return true
     }
 
@@ -635,14 +650,6 @@ internal class NativeMediaBrowserSurface(
             .map(group::getChildAt)
             .firstOrNull { it.isFocusable && it.isEnabled }
         return target?.requestFocus() == true
-    }
-
-    private fun firstFocusableChild(group: ViewGroup): View? {
-        for (index in 0 until group.childCount) {
-            val child = group.getChildAt(index)
-            if (child.isFocusable && child.isEnabled) return child
-        }
-        return null
     }
 
     private fun ViewGroup.isAncestorOf(view: View): Boolean {

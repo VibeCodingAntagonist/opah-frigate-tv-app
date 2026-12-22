@@ -1,6 +1,6 @@
 # Install Opah on Android TV or Google TV
 
-**Opah 0.7.4** · [Get the APK](#download-the-correct-file) · [Watch cameras](#connect-to-frigate) · [Use Home Assistant](home-assistant.md#connect-your-tv) · [Update an existing TV](#update-opah)
+**Opah 0.8.0** · [Get the APK](#download-the-correct-file) · [Watch cameras](#connect-to-frigate) · [Use Home Assistant](home-assistant.md#connect-your-tv) · [Update an existing TV](#update-opah)
 
 On the TV, enter **`3189576`** in **Downloader by AFTVnews**. On a phone
 or computer, [download the APK from GitHub][apk]. Choose whichever is easier.
@@ -22,22 +22,26 @@ can see. A standard **viewer** account can still see *all* cameras.
 
 ## Download the correct file
 
-Pick **one** method. An APK is the file Android opens to install an app.
+Both methods use the same APK, an Android installation file from Opah’s
+GitHub releases.
 
-**On the TV**
+### Download directly on the TV
 
-1. Install [Downloader by AFTVnews](https://play.google.com/store/apps/details?id=com.esaba.downloader) from Google Play.
-2. Open Downloader, enter **`3189576`** and choose **Go**.
-3. Wait for `opah-latest.apk` to download. If the installer opens, continue below.
+1. On your TV, open Google Play and install [Downloader by AFTVnews](https://play.google.com/store/apps/details?id=com.esaba.downloader).
+2. Open Downloader. On its home screen, enter **`3189576`** in the address
+   box and choose **Go**.
+3. The code points to [Opah’s latest APK on GitHub][apk].
+   Wait for the download to finish. If the installer doesn’t open, select
+   `opah-latest.apk` in Downloader’s file manager.
 
-**On a phone or computer**
+### Or transfer the APK from another device
 
 1. [Download opah-latest.apk from GitHub][apk].
 2. Copy it to the TV with a USB drive or a file transfer app you trust.
 3. Open the file on the TV with a file manager.
 
 If you visit [GitHub Releases][releases] yourself, look under **Assets**.
-`opah-v0.7.4.apk` and `opah-latest.apk` in the 0.7.4 release contain
+`opah-v0.8.0.apk` and `opah-latest.apk` in the 0.8.0 release contain
 the same app. The `.sha256` file is for [checking the download](#optional-check-the-download).
 The source archives can't be installed on the TV.
 
@@ -110,6 +114,18 @@ If you expected a password field and it disappeared, check the address and
 return to your usual signed-in connection. If sign-in fails, check the account in Frigate first.
 
 </details>
+
+### Connect through a sign-in proxy
+
+If your Frigate address is protected by a sign-in proxy, enter its `https://`
+address and open **Proxy sign-in**. With Authentik, choose **App password** and
+enter your Authentik username and app password. If your proxy gives you header
+names and values, choose **Custom headers** and enter each pair. Fill in the
+Frigate username and password only if Frigate asks for its own sign-in.
+
+Check the connection and save it. Press **OK** on a camera to watch through
+the proxy. Your proxy needs to allow Frigate’s live-video WebSocket. This setup
+was tested with Authentik Proxy mode and Frigate 0.18.4. [Authentik app passwords](https://docs.goauthentik.io/add-secure-apps/providers/proxy/header_authentication/#receiving-http-basic-authentication) · [Frigate proxy setup](https://docs.frigate.video/guides/reverse_proxy/#websocket-support)
 
 ### If you get stuck
 
@@ -191,28 +207,28 @@ on the server. [What else is saved and how to disconnect](security-model.md#info
 <summary>Compare checksums on Windows, macOS or Linux</summary>
 
 Download the versioned APK and its matching `.sha256` file from
-[the same release][releases]. The commands below use 0.7.4. Run them in
+[the same release][releases]. The commands below use 0.8.0. Run them in
 the folder where you saved the files. Substitute your version if needed.
 
 **Windows PowerShell**
 
 ```powershell
-Get-FileHash .\opah-v0.7.4.apk -Algorithm SHA256
-Get-Content .\opah-v0.7.4.apk.sha256
+Get-FileHash .\opah-v0.8.0.apk -Algorithm SHA256
+Get-Content .\opah-v0.8.0.apk.sha256
 ```
 
 **macOS**
 
 ```sh
-shasum -a 256 opah-v0.7.4.apk
-cat opah-v0.7.4.apk.sha256
+shasum -a 256 opah-v0.8.0.apk
+cat opah-v0.8.0.apk.sha256
 ```
 
 **Linux**
 
 ```sh
-sha256sum opah-v0.7.4.apk
-cat opah-v0.7.4.apk.sha256
+sha256sum opah-v0.8.0.apk
+cat opah-v0.8.0.apk.sha256
 ```
 
 Compare the 64 letters and digits, ignoring capitalization. If they differ,
@@ -230,7 +246,7 @@ connected, run the following from the folder containing the APK.
 Replace the version with the one you downloaded.
 
 ```sh
-adb install -r opah-v0.7.4.apk
+adb install -r opah-v0.8.0.apk
 ```
 
 The `-r` option keeps app data during a compatible update. Turn off wireless

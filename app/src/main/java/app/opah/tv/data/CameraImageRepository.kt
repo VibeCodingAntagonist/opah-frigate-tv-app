@@ -29,6 +29,7 @@ data class CameraImage(
 class CameraImageRepository(
     private val client: OkHttpClient,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val clientForProfile: (ConnectionProfile) -> OkHttpClient = { client },
 ) {
     private val cache = object : LruCache<String, CameraImage>(MAX_CACHE_KIB) {
         override fun sizeOf(key: String, value: CameraImage): Int =
@@ -66,7 +67,7 @@ class CameraImageRepository(
                         .addPathSegment("latest.jpg")
                         .addQueryParameter("h", height.toString())
                         .build()
-                    val bytes = client.newCall(Request.Builder().url(url).get().build()).awaitCameraImageBytes(MAX_IMAGE_BYTES)
+                    val bytes = clientForProfile(profile).newCall(Request.Builder().url(url).get().build()).awaitCameraImageBytes(MAX_IMAGE_BYTES)
                     currentCoroutineContext().ensureActive()
                     checkGeneration(generation)
                     val bitmap = decodeCameraBitmap(bytes, height)

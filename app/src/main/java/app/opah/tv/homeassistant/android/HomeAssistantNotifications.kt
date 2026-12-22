@@ -22,10 +22,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import okhttp3.Call
+import okhttp3.HttpUrl
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
@@ -36,7 +44,23 @@ internal enum class HomeAssistantActionResult(val message: String) {
     UNAVAILABLE("This Home Assistant action is no longer available"),
     NEEDS_PIN("Enter the Opah PIN to send this request"),
     PIN_REJECTED("The PIN did not work"),
+    INVALID_REPLY("Enter a reply"),
+    OPENED("Link opened"),
+    NO_HANDLER("Open this address on another device"),
+    PLAYED("Clip finished"),
+    CLIP_UNAVAILABLE("This clip could not be played"),
+    READ("Message read"),
+    SILENT("This TV could not read the message aloud"),
 }
+
+internal class HomeAssistantActionDetails(
+    val title: String,
+    val isReply: Boolean,
+    val host: String?,
+    val dashboard: Boolean,
+    val clip: Boolean,
+    val readText: String?,
+)
 
 internal class HomeAssistantNotifications(
     context: Context,
@@ -51,6 +75,8 @@ internal class HomeAssistantNotifications(
     private val disclosure: () -> HomeAssistantDisclosure,
     private val pause: app.opah.tv.notifications.NotificationPauseGate = app.opah.tv.notifications.NotificationPauseGate.NONE,
     private val verifyActionPin: suspend (CharArray) -> Long? = { null },
+    private val speaker: HomeAssistantSpeaker = HomeAssistantSpeechPlayer(context),
+    private val localHour: () -> Int = { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) },
 ) : HomeAssistantNotificationSink {
     private val context = context.applicationContext
     private val notifications = NotificationManagerCompat.from(this.context)
@@ -62,7 +88,12 @@ internal class HomeAssistantNotifications(
     private val book = HomeAssistantNoticeBook()
     private val pending = linkedMapOf<String, String>()
     private val resources = mutableMapOf<String, Resources>()
-    private class Resources(val expires: Runnable, val presentationRevision: Long) { var image: Job? = null; var call: Call? = null }
+    private class Resources(val expires: Runnable, val presentationRevision: Long, val authority: String?) {
+        var image: Job? = null
+        var call: Call? = null
+        var playback: Job? = null
+        var speech: Job? = null
+    }
 
     // Text-only entry points cannot confer a registration capability.
     override suspend fun show(server: String, message: HomeAssistantMessage.Show) = present(server, null, message)
@@ -91,14 +122,15 @@ internal class HomeAssistantNotifications(
             val policy = richPolicy()
             val bound = origin != null && origin == homeAssistantRegistrationKey(session)
             if (origin != null && !bound) return false
-            val retained = if (bound) message else message.copy(image = null, actions = emptyList())
+            val retained = if (bound && notice.details) message.copy(actions = policy.buttons(session, message))
+                else message.copy(image = null, video = null, actions = emptyList())
             val (entry, removed) = book.put(key, homeAssistantRegistrationKey(session), policy.epoch, retained, received)
             pending[key] = entry.id
             removed.forEach { release(it, cancelNotification = it.key != key) }
             val expires = Runnable { synchronized(lock) { book.remove(entry.id)?.let { release(it) } } }
-            resources[entry.id] = Resources(expires, admission.revision)
+            resources[entry.id] = Resources(expires, admission.revision, policy.imageAuthority)
             handler.postDelayed(expires, (entry.expiresAt - now()).coerceAtLeast(0))
-            val buttons = if (bound && notice.details && session.allowActions && connected()) {
+            val buttons = if (bound && notice.details && connected()) {
                 entry.message.actions.mapIndexedNotNull { index, action ->
                     if (!policy.canOfferAction(action)) return@mapIndexedNotNull null
                     val ticket = entry.ticket(index)
@@ -110,6 +142,27 @@ internal class HomeAssistantNotifications(
                 }
             } else emptyList()
             publish(entry, session, theme, notice, buttons, null, expected, updateOnly = false)
+            if (bound && notice.details && connected() && policy.canReadAutomatically(session, message, localHour()) &&
+                resources.values.none { it.speech != null }) {
+                val job = scope.launch(start = CoroutineStart.LAZY) {
+                    val owner = currentCoroutineContext().job
+                    try {
+                        speakWhile(message.body) {
+                            synchronized(lock) {
+                                val current = richPolicy()
+                                val registered = session(server)
+                                registered != null && connected() && valid(entry, expected, true) &&
+                                    current.imageAuthority == policy.imageAuthority &&
+                                    current.canReadAutomatically(registered, message, localHour())
+                            }
+                        }
+                    } finally {
+                        synchronized(lock) { resources[entry.id]?.takeIf { it.speech === owner }?.speech = null }
+                    }
+                }
+                resources[entry.id]?.speech = job
+                job.start()
+            }
             if (bound && notice.details && session.showImages && policy.images != HomeAssistantImageDisclosure.NONE && message.image != null && connected()) {
                 val job = scope.launch(start = CoroutineStart.LAZY) {
                     synchronized(lock) {
@@ -163,29 +216,47 @@ internal class HomeAssistantNotifications(
 
     fun actionStatus(ticket: String): HomeAssistantActionResult = synchronized(lock) { actionStatusLocked(ticket) }
 
-    private fun actionStatusLocked(ticket: String, verifiedEpoch: Long? = null): HomeAssistantActionResult {
+    private fun actionStatusLocked(ticket: String, verifiedEpoch: Long? = null, playback: Job? = null): HomeAssistantActionResult {
         val session = runCatching { store.read() }.getOrNull() ?: return HomeAssistantActionResult.UNAVAILABLE
         val policy = richPolicy()
-        if (!session.enabled || !session.showDetails || !session.allowActions || !connected() ||
+        if (!session.enabled || !session.showDetails || !connected() ||
             disclosure() != HomeAssistantDisclosure.DETAILS || !canPost()) return HomeAssistantActionResult.UNAVAILABLE
         val (entry, action) = book.action(ticket, now(), homeAssistantRegistrationKey(session), policy.epoch)
             ?: return HomeAssistantActionResult.UNAVAILABLE
         if (!policy.canOfferAction(action)) return HomeAssistantActionResult.UNAVAILABLE
-        if (!pause.snapshot().permits(resources[entry.id]?.presentationRevision ?: -1)) return HomeAssistantActionResult.UNAVAILABLE
+        val owner = resources[entry.id] ?: return HomeAssistantActionResult.UNAVAILABLE
+        if (!pause.snapshot().permits(owner.presentationRevision) || owner.playback !== playback) return HomeAssistantActionResult.UNAVAILABLE
+        if (action.local != null && owner.authority != policy.imageAuthority) return HomeAssistantActionResult.UNAVAILABLE
+        val enabled = when (action.local) {
+            HomeAssistantLocalAction.PLAY_CLIP -> session.allowClips
+            HomeAssistantLocalAction.READ_ALOUD -> session.speech != HomeAssistantSpeech.OFF
+            null -> session.allowActions
+        }
+        if (!enabled) return HomeAssistantActionResult.UNAVAILABLE
         if (pending[entry.key] != entry.id) return HomeAssistantActionResult.UNAVAILABLE
         return if (policy.requiresPin(action) && verifiedEpoch != policy.epoch) {
             HomeAssistantActionResult.NEEDS_PIN
         } else HomeAssistantActionResult.READY
     }
 
-    fun actionTitle(ticket: String): String? = synchronized(lock) {
-        if (actionStatus(ticket) == HomeAssistantActionResult.UNAVAILABLE) return null
+    fun actionDetails(ticket: String): HomeAssistantActionDetails? = synchronized(lock) {
+        if (actionStatusLocked(ticket) == HomeAssistantActionResult.UNAVAILABLE) return null
         val session = runCatching { store.read() }.getOrNull() ?: return null
-        book.action(ticket, now(), homeAssistantRegistrationKey(session), richPolicy().epoch)?.second?.title
+        val (entry, action) = book.action(ticket, now(), homeAssistantRegistrationKey(session), richPolicy().epoch) ?: return null
+        val host = action.link?.let { it.resolve(session.server)?.host ?: return null }
+        HomeAssistantActionDetails(action.title, action.isReply, host, action.link?.isDashboard == true,
+            action.local == HomeAssistantLocalAction.PLAY_CLIP,
+            entry.message.body.takeIf { action.local == HomeAssistantLocalAction.READ_ALOUD })
     }
 
     /** Consume before submission; no queue, automatic retry, or implied automation confirmation. */
-    suspend fun executeAction(ticket: String, pin: CharArray? = null): HomeAssistantActionResult {
+    suspend fun executeAction(
+        ticket: String,
+        pin: CharArray? = null,
+        reply: String? = null,
+        playClip: (suspend (ByteArray, () -> Boolean) -> Boolean)? = null,
+        openLink: ((HttpUrl) -> Boolean)? = null,
+    ): HomeAssistantActionResult {
         val verifiedEpoch = try {
             val expectedEpoch = synchronized(lock) {
                 when (val status = actionStatusLocked(ticket)) {
@@ -205,12 +276,29 @@ internal class HomeAssistantNotifications(
         } finally {
             pin?.fill('\u0000')
         }
+        currentCoroutineContext().ensureActive()
+        if (reply == null) {
+            val details = actionDetails(ticket) ?: return HomeAssistantActionResult.UNAVAILABLE
+            if (details.clip && playClip != null) return play(ticket, verifiedEpoch, playClip)
+            if (details.readText != null) return read(ticket, verifiedEpoch)
+        }
         val prepared = synchronized(lock) {
             val admission = actionStatusLocked(ticket, verifiedEpoch)
             if (admission != HomeAssistantActionResult.READY) return admission
             val session = runCatching { store.read() }.getOrNull() ?: return HomeAssistantActionResult.UNAVAILABLE
             val (entry, action) = book.action(ticket, now(), homeAssistantRegistrationKey(session), richPolicy().epoch) ?: return HomeAssistantActionResult.UNAVAILABLE
-            val call = api.notificationActionCall(session, entry.message, action)
+            if (action.local != null) return HomeAssistantActionResult.UNAVAILABLE
+            if (action.id == "URI") {
+                val destination = action.link?.resolve(session.server) ?: return HomeAssistantActionResult.UNAVAILABLE
+                if (reply != null || openLink == null) return HomeAssistantActionResult.UNAVAILABLE
+                // The activity can still show the address while this notice is valid if no browser exists.
+                if (!openLink(destination)) return HomeAssistantActionResult.NO_HANDLER
+                book.remove(entry.id)?.let { release(it) }
+                return HomeAssistantActionResult.OPENED
+            }
+            if (action.isReply && !validHomeAssistantReply(reply)) return HomeAssistantActionResult.INVALID_REPLY
+            if (!action.isReply && reply != null) return HomeAssistantActionResult.UNAVAILABLE
+            val call = api.notificationActionCall(session, entry.message, action, reply)
             if (!book.consume(entry)) return HomeAssistantActionResult.UNAVAILABLE
             resources[entry.id]?.apply { image?.cancel(); this.call = call }
             notifications.cancel(entry.key, NOTIFICATION_ID)
@@ -221,6 +309,84 @@ internal class HomeAssistantNotifications(
             if (api.sendNotificationAction(prepared.second)) HomeAssistantActionResult.SENT else HomeAssistantActionResult.UNCERTAIN
         } finally { synchronized(lock) { book.remove(prepared.first.id)?.let { release(it) } } }
     }
+
+    private suspend fun speakWhile(text: String, allowed: () -> Boolean): Boolean = coroutineScope {
+        if (!allowed()) return@coroutineScope false
+        val owner = currentCoroutineContext().job
+        val guard = launch {
+            while (isActive) {
+                delay(300)
+                if (!allowed()) { owner.cancel(); break }
+            }
+        }
+        try { speaker.read(text, allowed) } finally { guard.cancel() }
+    }
+
+    private suspend fun read(ticket: String, verifiedEpoch: Long?): HomeAssistantActionResult = coroutineScope {
+        val job = currentCoroutineContext().job
+        val entry = synchronized(lock) {
+            val status = actionStatusLocked(ticket, verifiedEpoch)
+            if (status != HomeAssistantActionResult.READY) return@coroutineScope status
+            val session = store.read() ?: return@coroutineScope HomeAssistantActionResult.UNAVAILABLE
+            val (entry, action) = book.action(ticket, now(), homeAssistantRegistrationKey(session), richPolicy().epoch)
+                ?: return@coroutineScope HomeAssistantActionResult.UNAVAILABLE
+            if (action.local != HomeAssistantLocalAction.READ_ALOUD || !entry.message.spoken)
+                return@coroutineScope HomeAssistantActionResult.UNAVAILABLE
+            if (resources.values.any { it.speech != null }) return@coroutineScope HomeAssistantActionResult.SILENT
+            resources.getValue(entry.id).speech = job
+            entry
+        }
+        try {
+            val finished = speakWhile(entry.message.body) {
+                job.isActive && synchronized(lock) {
+                    actionStatusLocked(ticket, verifiedEpoch) == HomeAssistantActionResult.READY
+                }
+            }
+            synchronized(lock) {
+                resources[entry.id]?.speech = null
+                if (finished) book.remove(entry.id)?.let { release(it) }
+            }
+            if (finished) HomeAssistantActionResult.READ else HomeAssistantActionResult.SILENT
+        } finally {
+            synchronized(lock) { resources[entry.id]?.takeIf { it.speech === job }?.speech = null }
+        }
+    }
+
+    /** Reserve one notice for the entire download and player lifetime. No second action can use it. */
+    private suspend fun play(ticket: String, verifiedEpoch: Long?, render: suspend (ByteArray, () -> Boolean) -> Boolean) =
+        withTimeoutOrNull(75_000) {
+            val job = currentCoroutineContext().job
+            val (session, entry, reference) = synchronized(lock) {
+                if (resources.values.any { it.playback != null }) return@withTimeoutOrNull HomeAssistantActionResult.CLIP_UNAVAILABLE
+                val status = actionStatusLocked(ticket, verifiedEpoch)
+                if (status != HomeAssistantActionResult.READY) return@withTimeoutOrNull status
+                val session = store.read() ?: return@withTimeoutOrNull HomeAssistantActionResult.UNAVAILABLE
+                val (entry, action) = book.action(ticket, now(), homeAssistantRegistrationKey(session), richPolicy().epoch)
+                    ?: return@withTimeoutOrNull HomeAssistantActionResult.UNAVAILABLE
+                val path = entry.message.video?.takeIf { action.local == HomeAssistantLocalAction.PLAY_CLIP }
+                    ?: return@withTimeoutOrNull HomeAssistantActionResult.UNAVAILABLE
+                notifications.cancel(entry.key, NOTIFICATION_ID)
+                overlays.dismiss(AndroidNotificationIdentity(entry.key, NOTIFICATION_ID))
+                resources.getValue(entry.id).apply { image?.cancel(); speech?.cancel(); playback = job }
+                Triple(session, entry, path)
+            }
+            val allowed = { job.isActive && synchronized(lock) {
+                actionStatusLocked(ticket, verifiedEpoch, job) == HomeAssistantActionResult.READY
+            } }
+            try {
+                val data = images.fetchClip(session, reference, allowed)
+                    ?: return@withTimeoutOrNull HomeAssistantActionResult.CLIP_UNAVAILABLE
+                try {
+                    if (allowed() && render(data, allowed)) HomeAssistantActionResult.PLAYED
+                    else HomeAssistantActionResult.CLIP_UNAVAILABLE
+                } finally { data.fill(0) }
+            } finally {
+                synchronized(lock) {
+                    resources[entry.id]?.playback = null
+                    book.remove(entry.id)?.let { release(it) }
+                }
+            }
+        } ?: HomeAssistantActionResult.CLIP_UNAVAILABLE
 
     fun dismiss(id: String) = synchronized(lock) { book.dismiss(id)?.let { release(it) }; Unit }
     override fun clear(server: String, tag: String) = synchronized(lock) {
@@ -242,7 +408,13 @@ internal class HomeAssistantNotifications(
     override fun hideOverlay() = clearAll()
 
     private fun release(entry: HomeAssistantNoticeBook.Entry, cancelNotification: Boolean = true) {
-        resources.remove(entry.id)?.let { handler.removeCallbacks(it.expires); it.image?.cancel(); it.call?.cancel() }
+        resources.remove(entry.id)?.let {
+            handler.removeCallbacks(it.expires)
+            it.image?.cancel()
+            it.call?.cancel()
+            it.playback?.cancel()
+            it.speech?.cancel()
+        }
         if (pending[entry.key] == entry.id) pending.remove(entry.key)
         if (cancelNotification) { notifications.cancel(entry.key, NOTIFICATION_ID); overlays.dismiss(AndroidNotificationIdentity(entry.key, NOTIFICATION_ID)) }
     }
@@ -250,7 +422,7 @@ internal class HomeAssistantNotifications(
     private fun valid(entry: HomeAssistantNoticeBook.Entry, expected: Long, details: Boolean): Boolean {
         val session = runCatching { store.read() }.getOrNull() ?: return false
         val policy = disclosure()
-        return pause.snapshot().permits(resources[entry.id]?.presentationRevision ?: -1) && expected == epoch.get() && pending[entry.key] == entry.id && session.enabled && canPost() &&
+        return resources[entry.id]?.playback == null && pause.snapshot().permits(resources[entry.id]?.presentationRevision ?: -1) && expected == epoch.get() && pending[entry.key] == entry.id && session.enabled && canPost() &&
             policy != HomeAssistantDisclosure.NONE && (!details || session.showDetails && policy == HomeAssistantDisclosure.DETAILS) &&
             book.current(entry, now(), homeAssistantRegistrationKey(session), richPolicy().epoch)
     }

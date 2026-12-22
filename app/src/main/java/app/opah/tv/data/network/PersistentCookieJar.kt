@@ -66,7 +66,9 @@ class PersistentCookieJar(
         }
     }
 
-    private fun Cookie.toPersisted() = PersistedCookie(
+}
+
+internal fun Cookie.toPersisted() = PersistedCookie(
         name = name,
         value = value,
         expiresAt = expiresAt,
@@ -77,7 +79,7 @@ class PersistentCookieJar(
         hostOnly = hostOnly,
     )
 
-    private fun PersistedCookie.toCookie(): Cookie = Cookie.Builder()
+internal fun PersistedCookie.toCookie(): Cookie = Cookie.Builder()
         .name(name)
         .value(value)
         .expiresAt(expiresAt)
@@ -88,4 +90,3 @@ class PersistentCookieJar(
             if (httpOnly) httpOnly()
         }
         .build()
-}

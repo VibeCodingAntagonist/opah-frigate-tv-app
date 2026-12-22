@@ -62,12 +62,13 @@ internal class PinUnlockSessionOwner(
     /** Records owner interaction only while the exact privacy epoch is still unlocked. */
     fun recordActivity(privacyEpoch: Long, nowMonotonicMillis: Long): Boolean = synchronized(lock) {
         val active = validSession(privacyEpoch, nowMonotonicMillis) ?: return@synchronized false
-        active.lastActivityMonotonicMillis = nowMonotonicMillis
+        // Guests cannot extend the owner's remaining exit window with remote input.
+        if (active.scopes != setOf(PinScope.EXIT_GUEST_MODE)) active.lastActivityMonotonicMillis = nowMonotonicMillis
         true
     }
 
     /** Carries an already verified session across one owner-approved policy mutation. */
-    fun advancePrivacyEpoch(previousEpoch: Long, nextEpoch: Long): Boolean = synchronized(lock) {
+    fun advancePrivacyEpoch(previousEpoch: Long, nextEpoch: Long, exitOnly: Boolean = false): Boolean = synchronized(lock) {
         val active = session ?: return@synchronized false
         if (
             previousEpoch < 0L || nextEpoch < 0L || nextEpoch == previousEpoch ||
@@ -77,7 +78,8 @@ internal class PinUnlockSessionOwner(
             lastRelockReason = PinRelockReason.PRIVACY_EPOCH_CHANGED
             return@synchronized false
         }
-        session = active.copy(privacyEpoch = nextEpoch)
+        session = active.copy(privacyEpoch = nextEpoch,
+            scopes = if (exitOnly) setOf(PinScope.EXIT_GUEST_MODE) else active.scopes)
         true
     }
 

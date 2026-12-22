@@ -118,6 +118,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -155,8 +156,11 @@ class AppContainer(context: Context) {
 
     val cookieJar = PersistentCookieJar(secureSessionStore)
     val httpClient = FrigateApiClient.defaultClient(cookieJar)
-    val apiClient = FrigateApiClient(httpClient, cookieJar)
-    val ptzWebSocketClient = FrigatePtzWebSocketClient(httpClient)
+    internal val proxyConnections = app.opah.tv.data.network.FrigateProxyConnections(httpClient, secureSessionStore)
+    val apiClient = FrigateApiClient(httpClient, cookieJar, proxyTransport = { profile ->
+        proxyConnections.requireCurrent(profile).let { it.client to it }
+    })
+    val ptzWebSocketClient = FrigatePtzWebSocketClient(httpClient, clientForProfile = proxyConnections::client)
     val profileRepository = ProfileRepository(appContext)
     val sessionManager = FrigateSessionManager(
         gateway = apiClient,
@@ -265,8 +269,8 @@ class AppContainer(context: Context) {
         packageVerifier = AppUpdatePackageVerifier(appContext),
         updateDirectory = java.io.File(appContext.cacheDir, "updates"),
     )
-    val cameraImageRepository = CameraImageRepository(httpClient)
-    val reviewImageRepository = ReviewImageRepository(httpClient)
+    val cameraImageRepository = CameraImageRepository(httpClient, clientForProfile = proxyConnections::client)
+    val reviewImageRepository = ReviewImageRepository(httpClient, clientForProfile = proxyConnections::client)
     val logger = AndroidOpahLogger()
     val deviceMediaCapabilityService = DeviceMediaCapabilityService()
     val streamSelectionService = StreamSelectionService()
@@ -278,6 +282,7 @@ class AppContainer(context: Context) {
         ProcessRealtimeRuntime(
             processScope = realtimeProcessScope,
             webSockets = httpClient,
+            socketFactory = proxyConnections::client,
             gateway = apiClient,
             parsers = FrigateJsonParsers(),
             savedProfile = profileRepository::load,
@@ -331,6 +336,7 @@ class AppContainer(context: Context) {
         AndroidAlertNotificationPlatform(
             context = appContext,
             client = httpClient,
+            clientForProfile = proxyConnections::client,
             appearanceSettings = settingsRepository.settings,
             overlays = tvAlertOverlays,
             overlayMayPresent = ::mayPresentFrigateOverlay,
@@ -610,15 +616,17 @@ class AppContainer(context: Context) {
                     request.profileKey, request.reviewId, request.identity, request.model.title, appearance, picture, deadline,
                     canPresent = allowed, openInOpah = openInOpah))
                 val active = ticket ?: return@launch
-                val uri = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val media = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     val resolved = resolveTvAlertOpen(request.profileKey, request.reviewId, request.actionNonce,
                         TvAlertOpenPreference.RECORDING, consumeNotification = false)
                     val item = (resolved as? TvAlertOpenResolution.RecordedReview)?.item
                     val profile = notificationProfile(request.profileKey)
-                    if (item != null && profile != null && allowed()) frigateRepository.reviewPlaybackUrl(profile, item) else null
+                    if (item != null && profile != null && allowed())
+                        frigateRepository.reviewPlaybackUrl(profile, item)?.let { it to proxyConnections.client(profile) }
+                    else null
                 }
-                if (uri == null || !allowed()) tvAlertOverlays.unavailableInlinePreview(active)
-                else tvAlertOverlays.loadInlinePreview(active, uri, httpClient, allowed)
+                if (media == null || !allowed()) tvAlertOverlays.unavailableInlinePreview(active)
+                else tvAlertOverlays.loadInlinePreview(active, media.first, media.second, allowed)
             } catch (error: Exception) {
                 if (ticket != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { tvAlertOverlays.unavailableInlinePreview(ticket) }
                 else if (!handedOver) picture?.recycle()
@@ -933,10 +941,20 @@ class AppContainer(context: Context) {
     internal fun tvAlertOverlayPermissionGranted(): Boolean =
         TvAlertOverlayPermission.isGranted(appContext)
 
+    private suspend fun hasUsableTransport(profile: app.opah.tv.data.model.ConnectionProfile): Boolean {
+        if (profile.proxyId != null) {
+            val connection = withContext(Dispatchers.IO) {
+                runCatching { proxyConnections.restore(profile) }.getOrNull()
+            } ?: return false
+            return profile.withoutSignIn || connection.hasUnexpiredSession()
+        }
+        return profile.withoutSignIn || cookieJar.hasUnexpiredSession()
+    }
+
     internal suspend fun restoreTvAlertsAfterProcessRecreation(): Boolean {
         if (!AndroidNotificationChannels.eventChannelsAvailable(appContext)) return false
         val profile = profileRepository.load() ?: return false
-        if (!profile.withoutSignIn && !cookieJar.hasUnexpiredSession()) return false
+        if (!hasUsableTransport(profile)) return false
         val profileKey = compatibilityIdentityFactory.derive(
             CompatibilityIdentityDomain.PROFILE,
             profile.compatibilityIdentityComponents(),
@@ -966,7 +984,7 @@ class AppContainer(context: Context) {
         if (runtime.owner.currentState().profileState is app.opah.tv.data.realtime.RealtimeProfileState.Unavailable) {
             realtimeProcessScope.launch {
                 val profile = profileRepository.load() ?: return@launch
-                if (!profile.withoutSignIn && !cookieJar.hasUnexpiredSession()) return@launch
+                if (!hasUsableTransport(profile)) return@launch
                 runCatching { apiClient.getVersion(profile) }
                     .onSuccess { version -> runtime.activateAuthenticatedProfile(profile, version) }
             }
@@ -1008,7 +1026,7 @@ class AppContainer(context: Context) {
         ) {
             realtimeProcessScope.launch {
                 val profile = profileRepository.load() ?: return@launch
-                if (!profile.withoutSignIn && !cookieJar.hasUnexpiredSession()) return@launch
+                if (!hasUsableTransport(profile)) return@launch
                 runCatching { apiClient.getVersion(profile) }
                     .onSuccess { version -> runtime.activateAuthenticatedProfile(profile, version) }
             }

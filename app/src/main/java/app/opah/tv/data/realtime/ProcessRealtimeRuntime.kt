@@ -20,6 +20,7 @@ class ProcessRealtimeRuntime(
     private val profileKey: (ConnectionProfile) -> String,
     private val wallClock: RealtimeWallClock,
     private val versionPolicy: FrigateVersionPolicy = FrigateVersionPolicy(),
+    socketFactory: (ConnectionProfile) -> WebSocket.Factory = { webSockets },
 ) {
     private val ownerDelegate: ProcessRealtimeTransportOwner
     private val currentState = { ownerDelegate.currentState() }
@@ -50,6 +51,7 @@ class ProcessRealtimeRuntime(
         parser = RealtimeInboundMessageParser(),
         events = events,
         currentState = currentState,
+        socketFactory = socketFactory,
     )
     val owner: ProcessRealtimeTransportOwner
 

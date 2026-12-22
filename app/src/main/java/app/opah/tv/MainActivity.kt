@@ -5,6 +5,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.content.Intent
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
@@ -26,6 +27,8 @@ import androidx.lifecycle.Lifecycle
 import app.opah.tv.homeassistant.android.HomeAssistantForegroundService
 import androidx.compose.runtime.mutableStateOf
 import app.opah.tv.data.model.RecordingExport
+import app.opah.tv.data.IncidentArchive
+import app.opah.tv.data.archiveFileName
 import app.opah.tv.notifications.android.TvAlertIntentContract
 import app.opah.tv.notifications.android.TvAlertOverlayPermission
 import app.opah.tv.ui.OpahApp
@@ -49,6 +52,11 @@ class MainActivity : ComponentActivity() {
     private var pendingNotificationAction = PendingNotificationAction.NONE
     private var awaitingOverlayPermission = false
     private var nativeOpahController: NativeOpahController? = null
+    private val incidentDestination = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data?.takeIf { result.resultCode == RESULT_OK && it.scheme == "content" }
+        val archive = viewModel.takeIncidentArchive()
+        if (uri != null && archive != null) saveIncident(archive, uri)
+    }
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -88,6 +96,7 @@ class MainActivity : ComponentActivity() {
                     onShareSnapshot = ::shareSnapshot,
                     onShareClip = ::shareClip,
                     onFullyDrawn = ::reportFullyDrawnOnce,
+                    onSaveIncident = if (incidentDocumentIntent() == null) null else ::chooseIncidentDestination,
                 ),
                 initialDestinationName = documentationDestination,
                 initialSettingsPageName = documentationSettingsPage,
@@ -340,10 +349,67 @@ class MainActivity : ComponentActivity() {
         true
     }.getOrDefault(false)
 
+    private fun incidentDocumentIntent(fileName: String? = null): Intent? {
+        val create = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+        fileName?.let { create.putExtra(Intent.EXTRA_TITLE, it) }
+        // Some Android TVs advertise a placeholder activity which immediately returns to the caller.
+        val stub = ComponentName("com.android.tv.frameworkpackagestubs", "com.android.tv.frameworkpackagestubs.Stubs\$DocumentsStub")
+        val handlers = packageManager.queryIntentActivities(create, PackageManager.MATCH_DEFAULT_ONLY)
+            .map { ComponentName(it.activityInfo.packageName, it.activityInfo.name) }.distinct() - stub
+        return when {
+            handlers.isEmpty() -> null
+            handlers.size == 1 -> create.setComponent(handlers.single())
+            create.resolveActivity(packageManager) in handlers -> create
+            else -> Intent.createChooser(create, "Choose a destination").putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(stub))
+        }
+    }
+
+    private fun chooseIncidentDestination(archive: IncidentArchive) {
+        try {
+            val intent = incidentDocumentIntent(archiveFileName(archive.name) + ".zip")
+                ?: throw android.content.ActivityNotFoundException()
+            incidentDestination.launch(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            viewModel.takeIncidentArchive()
+            android.widget.Toast.makeText(this, "No app can choose a ZIP destination", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun saveIncident(archive: IncidentArchive, uri: android.net.Uri) {
+        if (uri.scheme != "content") return
+        lifecycleScope.launch {
+            var complete = false
+            var message = "Could not save incident ZIP"
+            try {
+                viewModel.saveIncidentArchive(archive) { checkNotNull(contentResolver.openOutputStream(uri, "w")) }
+                complete = true
+                message = "Saved incident ZIP"
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                message = "Incident download cancelled"
+                throw cancelled
+            } catch (error: IllegalStateException) {
+                message = when (error.message) {
+                    "The recordings changed. Reopen the incident to review them" -> error.message.orEmpty()
+                    "Clip access changed", "Access to this incident changed", "The Frigate account changed" -> "Access changed while saving"
+                    else -> "Could not save incident ZIP"
+                }
+            } catch (_: Exception) {
+                message = "Could not save incident ZIP"
+            } finally {
+                if (!complete) {
+                    val removed = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) }.getOrDefault(false)
+                    }
+                    if (!removed) message += " • Remove the unfinished file from the destination"
+                }
+                if (!isDestroyed) android.widget.Toast.makeText(this@MainActivity, message, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun shareClip(export: RecordingExport) {
         lifecycleScope.launch {
-            val clip = viewModel.prepareClipShare(export).getOrNull() ?: return@launch
-            sharePreparedClip(clip, export.name.replace('_', ' '))
+            viewModel.shareRecording(export) { clip -> sharePreparedClip(clip, export.name.replace('_', ' ')) }
         }
     }
 
@@ -388,7 +454,7 @@ class MainActivity : ComponentActivity() {
         Build.VERSION.SDK_INT >= 34 &&
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
-    private fun requestLivePictureInPicture(request: PictureInPictureRequest): Boolean =
+    internal fun requestLivePictureInPicture(request: PictureInPictureRequest): Boolean =
         if (Build.VERSION.SDK_INT >= 26) enterLivePictureInPicture(request) else false
 
     @RequiresApi(26)

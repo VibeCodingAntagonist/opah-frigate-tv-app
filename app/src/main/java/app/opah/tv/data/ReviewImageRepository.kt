@@ -30,6 +30,7 @@ data class ReviewImage(
 class ReviewImageRepository(
     private val client: OkHttpClient,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val clientForProfile: (ConnectionProfile) -> OkHttpClient = { client },
 ) {
     private val cache = object : LruCache<String, ReviewImage>(MAX_CACHE_KIB) {
         override fun sizeOf(key: String, value: ReviewImage): Int =
@@ -63,7 +64,7 @@ class ReviewImageRepository(
         }
         var lastFailure: Throwable? = null
         urls.forEach { url ->
-            val result = refresh(cacheKey(profile, item), url, height)
+            val result = refresh(profile, cacheKey(profile, item), url, height)
             result.getOrNull()?.let { return Result.success(it) }
             lastFailure = result.exceptionOrNull()
         }
@@ -75,6 +76,7 @@ class ReviewImageRepository(
         event: SearchEvent,
         height: Int = DEFAULT_HEIGHT,
     ): Result<ReviewImage> = refresh(
+        profile = profile,
         key = cacheKey(profile, event),
         url = eventThumbnailUrl(profile, event.id),
         height = height,
@@ -87,13 +89,28 @@ class ReviewImageRepository(
     ): Result<ReviewImage> {
         val url = exportThumbnailUrl(profile, export.thumbnailPath)
             ?: return Result.failure(IllegalArgumentException("This saved recording has no safe preview"))
-        return refresh(cacheKey(profile, export), url, height)
+        return refresh(profile, cacheKey(profile, export), url, height)
+    }
+
+    internal suspend fun recordingFrame(
+        profile: ConnectionProfile,
+        camera: String,
+        timestamp: Double,
+        height: Int,
+    ): Result<ReviewImage> {
+        val url = profile.apiBaseUrl.toHttpUrl().newBuilder()
+            .addPathSegment("api").addPathSegment(camera).addPathSegment("recordings")
+            .addPathSegment(timestamp.toString()).addPathSegment("snapshot.jpg").build()
+        // A scrubbed moment is transient. Bound request locks and keep frames out of the thumbnail cache.
+        return refresh(profile, "recording-frame", url, height, cacheImage = false)
     }
 
     private suspend fun refresh(
+        profile: ConnectionProfile,
         key: String,
         url: HttpUrl,
         height: Int,
+        cacheImage: Boolean = true,
     ): Result<ReviewImage> = runCatching {
         val refreshGeneration = cacheGeneration
         require(height in 120..1080) { "Review image height is out of range." }
@@ -101,7 +118,7 @@ class ReviewImageRepository(
             synchronized(cache) { cache.get(key) }?.takeIf { it.bitmap.height >= height }
                 ?: requestLimit.withPermit {
                 withContext(ioDispatcher) {
-                    client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
+                    clientForProfile(profile).newCall(Request.Builder().url(url).get().build()).execute().use { response ->
                         check(response.isSuccessful) { "Review thumbnail request failed." }
                         val declaredLength = response.body.contentLength()
                         check(declaredLength <= MAX_IMAGE_BYTES || declaredLength == -1L) {
@@ -124,7 +141,7 @@ class ReviewImageRepository(
                             ?: error("Frigate returned an invalid Review thumbnail")
                         ReviewImage(bitmap, System.currentTimeMillis()).also { image ->
                             synchronized(cache) {
-                                if (cacheGeneration == refreshGeneration) cache.put(key, image)
+                                if (cacheImage && cacheGeneration == refreshGeneration) cache.put(key, image)
                             }
                         }
                     }

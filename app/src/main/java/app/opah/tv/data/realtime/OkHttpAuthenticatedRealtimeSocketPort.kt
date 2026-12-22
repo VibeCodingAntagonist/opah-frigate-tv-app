@@ -28,6 +28,7 @@ class OkHttpAuthenticatedRealtimeSocketPort(
     private val events: RealtimeEventSink,
     private val currentState: () -> RealtimeTransportState,
     private val json: Json = Json,
+    private val socketFactory: (ConnectionProfile) -> WebSocket.Factory = { webSockets },
 ) : AuthenticatedRealtimeSocketPort {
     private val lock = Any()
     private var pendingOpen: OpenSharedSocket? = null
@@ -65,7 +66,7 @@ class OkHttpAuthenticatedRealtimeSocketPort(
                 return@launch
             }
             val listener = Listener(command)
-            val socket = runCatching { webSockets.newWebSocket(request, listener) }.getOrElse { error ->
+            val socket = runCatching { socketFactory(profile).newWebSocket(request, listener) }.getOrElse { error ->
                 failPendingOpen(command, classifySocketFailure(error, null))
                 return@launch
             }

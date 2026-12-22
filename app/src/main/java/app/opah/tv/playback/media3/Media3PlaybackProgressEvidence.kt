@@ -153,7 +153,9 @@ class Media3PlaybackProgressEvidenceSession(
     private var intendedVideoOutputAttached = false
     private var intendedVideoSurfaceReady = false
     private var lastObservedElapsedMillis = elapsedFloorMillis
+    private var rtspVideoTrackSelectionEmitted = false
     private var firstFrameEmitted = false
+    private var firstFramePresentationTimeUs: Long? = null
     private var renderedVideoPathReady = false
     private var acceptedAudioData = false
     private var lastAudioSinkPositionUs: Long? = null
@@ -167,8 +169,8 @@ class Media3PlaybackProgressEvidenceSession(
     val analyticsListener: AnalyticsListener = EvidenceAnalyticsListener()
 
     val videoFrameMetadataListener: VideoFrameMetadataListener =
-        VideoFrameMetadataListener { _, _, _, _ ->
-            recordVideoFrameAboutToRender(attemptId, intendedVideoOutputGeneration)
+        VideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
+            recordVideoFrameAboutToRender(attemptId, intendedVideoOutputGeneration, presentationTimeUs)
         }
 
     fun wrapAudioSink(delegate: AudioSink): AudioSink = EvidenceAudioSink(delegate)
@@ -285,9 +287,25 @@ class Media3PlaybackProgressEvidenceSession(
         }
     }
 
+    internal fun recordRtspVideoTrackSelected(
+        requestedAttemptId: PlaybackAttemptId,
+        outputGeneration: Long,
+    ) {
+        val signal = synchronized(lock) {
+            if (!acceptsVideoOutputLocked(requestedAttemptId, outputGeneration) || rtspVideoTrackSelectionEmitted) {
+                return@synchronized null
+            }
+            rtspVideoTrackSelectionEmitted = true
+            // Track selection is evidence of negotiation. It does not establish RTP arrival or decoding.
+            PlaybackAttemptSignal.RtspVideoTrackSelected(attemptId, monotonicNowLocked())
+        }
+        signal?.let(eventSink::emit)
+    }
+
     internal fun recordRenderedFirstFrame(
         requestedAttemptId: PlaybackAttemptId,
         outputGeneration: Long = intendedVideoOutputGeneration,
+        playbackPositionMillis: Long? = null,
     ) {
         val signal = synchronized(lock) {
             if (
@@ -299,10 +317,14 @@ class Media3PlaybackProgressEvidenceSession(
             renderedVideoPathReady = true
             if (firstFrameEmitted) return@synchronized null
             firstFrameEmitted = true
+            val leadMillis = if (rtspVideoTrackSelectionEmitted && playbackPositionMillis != null && playbackPositionMillis >= 0) {
+                firstFramePresentationTimeUs?.let { (it / 1_000 - playbackPositionMillis).coerceAtLeast(0) } ?: 0
+            } else 0
             PlaybackAttemptSignal.FirstFrame(
                 attemptId = attemptId,
                 elapsedMillis = monotonicNowLocked(),
                 decoderEvidence = videoDecoderEvidence,
+                rtspFirstFrameLeadMillis = leadMillis,
             )
         }
         signal?.let(eventSink::emit)
@@ -311,9 +333,10 @@ class Media3PlaybackProgressEvidenceSession(
     internal fun recordVideoFrameAboutToRender(
         requestedAttemptId: PlaybackAttemptId,
         outputGeneration: Long = intendedVideoOutputGeneration,
-    ) = recordVideoProgress(requestedAttemptId, outputGeneration)
+        presentationTimeUs: Long? = null,
+    ) = recordVideoProgress(requestedAttemptId, outputGeneration, presentationTimeUs)
 
-    internal fun recordProcessedVideoFrameBatch(
+    internal fun recordRenderedVideoFrameBatch(
         requestedAttemptId: PlaybackAttemptId,
         frameCount: Int,
         outputGeneration: Long = intendedVideoOutputGeneration,
@@ -325,13 +348,19 @@ class Media3PlaybackProgressEvidenceSession(
     private fun recordVideoProgress(
         requestedAttemptId: PlaybackAttemptId,
         outputGeneration: Long,
+        presentationTimeUs: Long? = null,
     ) {
         val signal = synchronized(lock) {
             if (
                 !acceptsVideoOutputLocked(requestedAttemptId, outputGeneration) ||
-                !intendedVideoSurfaceReady ||
-                !renderedVideoPathReady
+                !intendedVideoSurfaceReady
             ) {
+                return@synchronized null
+            }
+            if (!renderedVideoPathReady) {
+                if (firstFramePresentationTimeUs == null && presentationTimeUs != null && presentationTimeUs >= 0) {
+                    firstFramePresentationTimeUs = presentationTimeUs
+                }
                 return@synchronized null
             }
             val now = monotonicNowLocked()
@@ -410,6 +439,7 @@ class Media3PlaybackProgressEvidenceSession(
     private fun resetVideoPathLocked() {
         renderedVideoPathReady = false
         firstFrameEmitted = false
+        firstFramePresentationTimeUs = null
         lastVideoEmissionElapsedMillis = null
     }
 
@@ -455,20 +485,12 @@ class Media3PlaybackProgressEvidenceSession(
             output: Any,
             renderTimeMs: Long,
         ) {
-            recordRenderedFirstFrame(attemptId, intendedVideoOutputGeneration)
+            val position = eventTime.eventPlaybackPositionMs.takeIf {
+                eventTime.timeline == eventTime.currentTimeline && eventTime.windowIndex == eventTime.currentWindowIndex
+            }
+            recordRenderedFirstFrame(attemptId, intendedVideoOutputGeneration, position)
         }
 
-        override fun onVideoFrameProcessingOffset(
-            eventTime: AnalyticsListener.EventTime,
-            totalProcessingOffsetUs: Long,
-            frameCount: Int,
-        ) {
-            recordProcessedVideoFrameBatch(
-                requestedAttemptId = attemptId,
-                frameCount = frameCount,
-                outputGeneration = intendedVideoOutputGeneration,
-            )
-        }
     }
 
     private inner class EvidenceAudioSink(

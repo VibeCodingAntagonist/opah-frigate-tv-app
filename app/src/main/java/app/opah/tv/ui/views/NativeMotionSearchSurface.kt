@@ -2,6 +2,7 @@ package app.opah.tv.ui.views
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.KeyEvent
@@ -20,6 +21,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.opah.tv.R
+import app.opah.tv.data.model.MotionSearchPoint
+import app.opah.tv.ui.MotionScanOptions
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -38,6 +41,11 @@ internal data class NativeMotionSearchUiState(
     val progress: Double?,
     val resultRows: List<NativeRowModel>,
     val emptyMessage: String,
+    val customRegion: List<MotionSearchPoint>? = null,
+    val privacyEpoch: Long = 0L,
+    val scanOptions: MotionScanOptions = MotionScanOptions(),
+    val awaitingJobId: Boolean = false,
+    val checkStatus: Boolean = false,
 )
 
 internal data class NativeMotionSearchBookmark(
@@ -60,6 +68,9 @@ internal class NativeMotionSearchSurface(
     private val onFocused: (String, View) -> Unit,
     private val onNavigateOutLeft: () -> Unit,
     initialBookmark: NativeMotionSearchBookmark? = null,
+    private val onPolygon: ((String, List<MotionSearchPoint>) -> Unit)? = null,
+    private val onOptions: ((String, MotionScanOptions) -> Unit)? = null,
+    private val previewsDialog: ((String, MotionScanOptions) -> android.app.Dialog)? = null,
 ) : LinearLayout(activity) {
     private val subtitle = text(13f, secondary = true)
     private val tabs = LinearLayout(activity).apply {
@@ -84,6 +95,35 @@ internal class NativeMotionSearchSurface(
         columnCount = 3
     }
     private val areaHint = text(12f, secondary = true)
+    private var editor: android.app.Dialog? = null
+    private val outline = MotionPolygonPicture(activity).apply {
+        setBackgroundColor(android.graphics.Color.BLACK)
+        visibility = View.GONE
+    }
+    private val optionsButton = TextView(activity).apply {
+        text = context.getString(R.string.tv_scan_options)
+        tag = "activity:motion:options"
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setTextColor(NativeTheme.palette.text)
+        setPadding(activity.dp(10), 0, activity.dp(10), 0)
+        background = activity.nativeFlatFocusableBackground()
+        isFocusable = true
+        onFocusChangeListener = focusListener(tag as String)
+        setOnClickListener { editOptions() }
+    }
+    private val drawButton = TextView(activity).apply {
+        text = context.getString(R.string.tv_draw_region)
+        textSize = 14f
+        setTextColor(NativeTheme.palette.text)
+        setPadding(activity.dp(10), 0, activity.dp(10), 0)
+        gravity = Gravity.CENTER
+        tag = "activity:motion:draw"
+        background = activity.nativeFlatFocusableBackground()
+        isFocusable = true
+        onFocusChangeListener = focusListener(tag as String)
+        setOnClickListener { drawRegion() }
+    }
     private val searchButton = TextView(activity).apply {
         textSize = 14f
         gravity = Gravity.CENTER
@@ -93,7 +133,7 @@ internal class NativeMotionSearchSurface(
         isClickable = true
         background = activity.nativeFlatFocusableBackground()
         setPadding(activity.dp(13), activity.dp(6), activity.dp(13), activity.dp(6))
-        setOnClickListener { onSearch() }
+        setOnClickListener { if (state.searching || state.selectedCameraName != null) onSearch() }
         tag = "activity:motion:start"
         onFocusChangeListener = focusListener(tag as String)
     }
@@ -103,6 +143,28 @@ internal class NativeMotionSearchSurface(
     }
     private val resultsTitle = text(16f, bold = true).apply {
         setText(R.string.native_motion_results_title)
+    }
+    private val previewsButton = TextView(activity).apply {
+        text = context.getString(R.string.tv_motion_previews)
+        tag = "activity:motion:previews"
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setTextColor(NativeTheme.palette.text)
+        setPadding(activity.dp(10), 0, activity.dp(10), 0)
+        background = activity.nativeFlatFocusableBackground()
+        isFocusable = true
+        onFocusChangeListener = focusListener(tag as String)
+        setOnClickListener {
+            val camera = state.selectedCameraName ?: return@setOnClickListener
+            if (closed || editor != null) return@setOnClickListener
+            val dialog = previewsDialog?.invoke(camera, state.scanOptions) ?: return@setOnClickListener
+            editor = dialog
+            dialog.setOnDismissListener {
+                editor = null
+                if (!closed) requestFocus()
+            }
+            dialog.show()
+        }
     }
     private val empty = text(13f, secondary = true).apply {
         gravity = Gravity.CENTER
@@ -157,7 +219,11 @@ internal class NativeMotionSearchSurface(
                         setPadding(activity.dp(12), activity.dp(10), activity.dp(12), activity.dp(10))
                         addView(text(14f, bold = true).apply { setText(R.string.native_motion_choose_camera) })
                         addView(
-                            cameraScroller,
+                                LinearLayout(activity).apply {
+                                    gravity = Gravity.CENTER_VERTICAL
+                                    addView(cameraScroller, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+                                    if (onOptions != null) addView(optionsButton, LayoutParams(LayoutParams.WRAP_CONTENT, activity.dp(36)))
+                                },
                             LayoutParams(LayoutParams.MATCH_PARENT, activity.dp(43)).apply { topMargin = activity.dp(3) },
                         )
                         addView(text(14f, bold = true).apply {
@@ -169,6 +235,7 @@ internal class NativeMotionSearchSurface(
                                 background = activity.nativeGlassPanelBackground(strong = true)
                                 clipToOutline = true
                                 addView(preview, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                                addView(outline, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
                                 repeat(9) { index ->
                                     val button = TextView(activity).apply {
                                         id = View.generateViewId()
@@ -208,6 +275,7 @@ internal class NativeMotionSearchSurface(
                             LinearLayout(activity).apply {
                                 gravity = Gravity.CENTER_VERTICAL
                                 addView(areaHint, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                                if (onPolygon != null) addView(drawButton, LayoutParams(LayoutParams.WRAP_CONTENT, activity.dp(38)))
                                 addView(searchButton, LayoutParams(LayoutParams.WRAP_CONTENT, activity.dp(38)))
                             },
                             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = activity.dp(6) },
@@ -221,7 +289,11 @@ internal class NativeMotionSearchSurface(
                         orientation = VERTICAL
                         background = activity.nativeGlassPanelBackground(strong = true)
                         setPadding(activity.dp(12), activity.dp(10), activity.dp(12), activity.dp(10))
-                        addView(resultsTitle)
+                        addView(LinearLayout(activity).apply {
+                            gravity = Gravity.CENTER_VERTICAL
+                            addView(resultsTitle, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                            if (previewsDialog != null) addView(previewsButton, LayoutParams(LayoutParams.WRAP_CONTENT, activity.dp(36)))
+                        })
                         addView(
                             FrameLayout(activity).apply {
                                 results.adapter = resultAdapter
@@ -251,25 +323,38 @@ internal class NativeMotionSearchSurface(
         val awaitingRows = next.searching && next.resultRows.isEmpty()
         pendingBookmark = bookmark.takeIf { awaitingRows }
         if (!awaitingRows) pendingFocusMoved = false
+        if (state.selectedCameraName != next.selectedCameraName || state.privacyEpoch != next.privacyEpoch) {
+            editor?.dismiss()
+            outline.image = null
+            displayedCamera = null
+        }
         state = next
+        outline.points = next.customRegion.orEmpty()
+        outline.visibility = if (outline.points.isEmpty()) View.GONE else View.VISIBLE
         subtitle.text = next.subtitle
         updateTabs(next.tabs)
         updateCameras(next.cameras, next.selectedCameraName)
         regionButtons.forEachIndexed { index, button ->
-            button.isSelected = index == next.regionIndex
+            button.isSelected = next.customRegion == null && index == next.regionIndex
             button.isEnabled = !next.searching
             button.alpha = if (button.isEnabled) 1f else 0.65f
-            button.text = if (index == next.regionIndex) "✓" else ""
+            button.text = if (button.isSelected) "✓" else ""
             button.setTextColor(NativeTheme.palette.text)
         }
-        areaHint.text = activity.getString(R.string.native_motion_selected_area, motionRegionName(next.regionIndex))
+        areaHint.text = if (next.customRegion == null) activity.getString(R.string.native_motion_selected_area, motionRegionName(next.regionIndex)) else "Custom region"
+        updateDrawButton()
+        optionsButton.isEnabled = !next.searching && next.selectedCameraName != null
+        previewsButton.isEnabled = next.selectedCameraName != null
+        optionsButton.alpha = if (optionsButton.isEnabled) 1f else 0.5f
+        searchButton.isEnabled = !next.awaitingJobId
         searchButton.setText(if (next.searching) R.string.native_motion_cancel_search else R.string.native_motion_find)
+        if (next.checkStatus) searchButton.text = searchButton.context.getString(R.string.tv_check_scan)
         progress.visibility = if (next.searching) View.VISIBLE else View.GONE
         progress.progress = ((next.progress ?: 0.0) * progress.max).toInt().coerceIn(0, progress.max)
         resultAdapter.submitList(next.resultRows) {
             if (generation != updateGeneration || closed) return@submitList
             if (awaitingRows) {
-                if ((explicitRestore || resultsHadFocus) && !hasFocus()) searchButton.requestFocus()
+                if ((explicitRestore || resultsHadFocus) && !hasFocus() && !searchButton.requestFocus()) focusSelectedTab()
             } else {
                 restorePosition(bookmark, explicitRestore || resultsHadFocus, explicitRestore, generation)
             }
@@ -343,6 +428,8 @@ internal class NativeMotionSearchSurface(
 
     fun close() {
         closed = true
+        editor?.dismiss()
+        outline.image = null
         previewJob?.cancel()
         previewJob = null
     }
@@ -403,12 +490,24 @@ internal class NativeMotionSearchSurface(
                 -> {
                     val forward = event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
                     if (focusHorizontalSibling(cameras, focused, forward)) return true
+                    if (forward && onOptions != null && optionsButton.isEnabled) optionsButton.requestFocus()
                     if (!forward) {
                         onNavigateOutLeft()
                         return true
                     }
                     return true
                 }
+            }
+            focused === optionsButton -> when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (previewsDialog != null) return previewsButton.requestFocus()
+                KeyEvent.KEYCODE_DPAD_LEFT -> return focusSelectedCamera()
+                KeyEvent.KEYCODE_DPAD_DOWN -> return focusSelectedRegion()
+                KeyEvent.KEYCODE_DPAD_UP -> return focusSelectedTab()
+            }
+            focused === previewsButton -> when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> return if (optionsButton.isEnabled) optionsButton.requestFocus() else focusSelectedTab()
+                KeyEvent.KEYCODE_DPAD_DOWN -> return focusFirstResult()
+                KeyEvent.KEYCODE_DPAD_UP -> return focusSelectedTab()
             }
             grid.isAncestorOf(focused) -> {
                 val index = regionButtons.indexOf(focused)
@@ -438,8 +537,11 @@ internal class NativeMotionSearchSurface(
                 }
             }
             focused === searchButton -> when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (onPolygon != null && drawButton.isEnabled) drawButton.requestFocus() else focusSelectedRegion()
+                    return true
+                }
                 KeyEvent.KEYCODE_DPAD_UP,
-                KeyEvent.KEYCODE_DPAD_LEFT,
                 -> {
                     focusSelectedRegion()
                     return true
@@ -551,13 +653,52 @@ internal class NativeMotionSearchSurface(
         displayedCamera = cameraName
         previewJob?.cancel()
         preview.setImageDrawable(null)
+        outline.image = null
+        updateDrawButton()
         if (cameraName == null) return
-        cachedBitmap(cameraName)?.let(preview::setImageBitmap)
+        cachedBitmap(cameraName)?.let { preview.setImageBitmap(it); outline.image = it; updateDrawButton() }
         previewJob = activity.lifecycleScope.launch {
             refreshBitmap(cameraName, 720)?.let { bitmap ->
-                if (displayedCamera == cameraName) preview.setImageBitmap(bitmap)
+                if (!closed && displayedCamera == cameraName) {
+                    preview.setImageBitmap(bitmap)
+                    outline.image = bitmap
+                    updateDrawButton()
+                }
             }
         }
+    }
+
+    private fun updateDrawButton() {
+        drawButton.isEnabled = !state.searching && preview.drawable is BitmapDrawable && displayedCamera == state.selectedCameraName
+        drawButton.alpha = if (drawButton.isEnabled) 1f else 0.5f
+    }
+
+    private fun drawRegion() {
+        val camera = state.selectedCameraName ?: return
+        val bitmap = (preview.drawable as? BitmapDrawable)?.bitmap ?: return
+        if (camera != displayedCamera || state.searching || editor != null || closed) return
+        val epoch = state.privacyEpoch
+        val dialog = motionPolygonEditor(activity, bitmap, state.customRegion.orEmpty()) { points ->
+            if (!closed && state.privacyEpoch == epoch && state.selectedCameraName == camera) onPolygon?.invoke(camera, points)
+        }
+        editor = dialog
+        dialog.setOnDismissListener { editor = null; if (!closed) drawButton.requestFocus() }
+        dialog.show()
+    }
+
+    private fun editOptions() {
+        val camera = state.selectedCameraName ?: return
+        if (editor != null || state.searching || closed) return
+        val epoch = state.privacyEpoch
+        val dialog = motionScanOptionsDialog(activity, state.scanOptions) { options ->
+            if (!closed && state.privacyEpoch == epoch && state.selectedCameraName == camera) onOptions?.invoke(camera, options)
+        }
+        editor = dialog
+        dialog.setOnDismissListener {
+            editor = null
+            if (!closed) optionsButton.requestFocus()
+        }
+        dialog.show()
     }
 
     private fun focusListener(key: String) = OnFocusChangeListener { view, focused ->

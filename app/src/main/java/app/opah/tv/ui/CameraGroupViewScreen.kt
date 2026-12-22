@@ -361,7 +361,7 @@ private fun CameraGroupTile(
         modifier = modifier.background(Color.Black),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (BuildConfig.DOCUMENTATION_MODE) {
+            if (BuildConfig.DOCUMENTATION_MODE || stream.uri.isEmpty()) {
                 CameraSnapshot(
                     cameraName = stream.camera.name,
                     cachedBitmap = { cachedBitmap(stream.camera.name) },

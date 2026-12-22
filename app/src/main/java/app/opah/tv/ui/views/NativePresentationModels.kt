@@ -49,7 +49,8 @@ internal val NATIVE_SETTINGS_PAGE_ORDER = listOf(
 internal val SettingsPage.nativeCategory: SettingsPage get() = when (this) {
     SettingsPage.STARTUP, SettingsPage.PLAYBACK_TROUBLESHOOT, SettingsPage.PLAYBACK_TEST,
     SettingsPage.CAMERA_DIAGNOSTICS, SettingsPage.ADVANCED -> SettingsPage.PLAYBACK
-    SettingsPage.PRIVACY_PIN, SettingsPage.PRIVACY_AREAS, SettingsPage.PRIVACY_CAMERAS -> SettingsPage.PRIVACY
+    SettingsPage.PRIVACY_PIN, SettingsPage.PRIVACY_AREAS, SettingsPage.PRIVACY_CAMERAS,
+    SettingsPage.PRIVACY_GUEST -> SettingsPage.PRIVACY
     SettingsPage.APPEARANCE_CUSTOM -> SettingsPage.APPEARANCE
     SettingsPage.UPDATE, SettingsPage.ABOUT_PROJECT -> SettingsPage.ABOUT
     SettingsPage.CONNECTION_FRIGATE, SettingsPage.CONNECTION_FRIGATE_ADVANCED, SettingsPage.CONNECTION_HOME_ASSISTANT,

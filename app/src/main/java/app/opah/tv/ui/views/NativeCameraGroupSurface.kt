@@ -39,12 +39,18 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import app.opah.tv.data.model.DeviceDiagnostics
+import app.opah.tv.ui.CameraGroupStream
+import app.opah.tv.playback.AuthenticatedHttpLive
+import app.opah.tv.playback.HttpsLiveFailure
 
 @UnstableApi
 @SuppressLint("ViewConstructor", "SetTextI18n")
 internal class NativeCameraGroupSurface(
     private val activity: ComponentActivity,
-    private val state: CameraGroupViewUiState,
+    internal val state: CameraGroupViewUiState,
     private val preferRtpTcp: Boolean,
     private val stretchedCameraNames: Set<String>,
     private val cachedBitmap: (String) -> Bitmap?,
@@ -55,7 +61,14 @@ internal class NativeCameraGroupSurface(
     private val onBack: () -> Unit,
     private val imageLoadedAtMillis: (String) -> Long? = { null },
     private val livePlayerFactory: LivePlayerFactory = (activity.application as OpahApplication).container.livePlayerFactory,
+    private val onChangeConnection: (() -> Unit)? = null,
+    device: DeviceDiagnostics? = null,
+    prepareGroupLive: suspend (CameraGroupStream) -> AuthenticatedHttpLive? = { null },
 ) : FrameLayout(activity) {
+    private val alternate = if (state.alternate) (activity.application as OpahApplication).container.let {
+        NativeGroupHttpPlayback(activity, device, it.compatibilityIdentityFactory, it.httpClient, prepareGroupLive, state.streams)
+    } else null
+    private var pipTransition: Job? = null
     private val screenAwake = NativePlaybackScreenAwake(activity, this)
     private val players = mutableListOf<LivePlayer>()
     private val jobs = mutableListOf<Job>()
@@ -90,6 +103,10 @@ internal class NativeCameraGroupSurface(
             background = activity.nativeGlassOverlayBackground()
             addView(controlButton("Back", R.drawable.ic_chevron_left, onBack))
             addView(controlButton("Monitor mode", R.drawable.ic_videocam, onStartMonitor))
+            if (!state.proxyOnly && state.streams.any { it.alternateStream != null } && onChangeConnection != null) {
+                addView(controlButton(if (state.alternate) "Use standard connection" else "Use alternate connection",
+                    R.drawable.ic_videocam, onChangeConnection))
+            }
             if (state.streams.size == 2 && pictureInPictureAvailable) {
                 pictureInPictureButton = controlButton(
                     "Picture-in-picture",
@@ -128,6 +145,9 @@ internal class NativeCameraGroupSurface(
 
     fun close() {
         closed = true
+        endAlternatePip()
+        alternate?.close()
+        pipTransition?.cancel()
         screenAwake.close()
         chromeHideJob?.cancel()
         chromeHideJob = null
@@ -138,9 +158,19 @@ internal class NativeCameraGroupSurface(
     }
 
     fun setPictureInPictureActive(active: Boolean) {
+        if (closed) return
+        val returning = pictureInPictureActive && !active
         pictureInPictureActive = active
         chromeHideJob?.cancel()
         if (!active) {
+            if (returning && alternate != null) {
+                alpha = 0f
+                pipTransition?.cancel()
+                pipTransition = activity.lifecycleScope.launch {
+                    if (alternate.refreshVisible(state.streams.map { it.camera.name }.toSet()) && !closed) alpha = 1f
+                    else if (!closed) onBack()
+                }
+            }
             pictureInPictureButton?.text = "Picture-in-picture"
             refreshPictureInPictureAvailability()
             showChrome(requestFocus = false)
@@ -190,7 +220,19 @@ internal class NativeCameraGroupSurface(
         return super.dispatchKeyEvent(event)
     }
 
-    private fun buildCameraLayout(): View = when (state.streams.size) {
+    private fun buildCameraLayout(): View {
+        val names = state.streams.map { it.camera.name }
+        val layout = state.layout
+        if (layout != null && app.opah.tv.data.model.validSavedLayout(names, layout)) {
+            return NativeCameraTileGrid(activity).apply {
+                tiles = layout
+                names.forEachIndexed { index, name -> addCamera(name, tile(index)) }
+            }
+        }
+        return buildStandardLayout()
+    }
+
+    private fun buildStandardLayout(): View = when (state.streams.size) {
         2 -> horizontalRow(tile(0), tile(1))
         3 -> horizontalRow(
             tile(0),
@@ -229,6 +271,7 @@ internal class NativeCameraGroupSurface(
             }
             addView(snapshot, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             val playerView = PlayerView(activity).apply {
+                tag = "group:video:${stream.camera.name}"
                 useController = false
                 resizeMode = nativePlaybackResizeMode(stretched)
                 isFocusable = false
@@ -274,6 +317,71 @@ internal class NativeCameraGroupSurface(
             }
             retryButtons += retry
             addView(retry, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            if (alternate != null) {
+                val retries = MutableStateFlow(0)
+                startStream = { retries.value += 1 }
+                jobs += activity.lifecycleScope.launch {
+                    activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        retries.collectLatest {
+                            failed = false
+                            snapshot.setImageDrawable(null)
+                            retry.visibility = View.GONE
+                            readyCameraNames -= stream.camera.name
+                            playbackStatus.text = "Connecting · Preview"
+                            playbackStatus.visibility = View.VISIBLE
+                            screenAwake.awaitPlayer(awakeStream)
+                            try {
+                                delay(index * PLAYER_START_STAGGER_MILLIS)
+                                val result = try {
+                                    alternate.play(stream, playerView, { screenAwake.bindPlayer(awakeStream, it) }) { playing ->
+                                        if (closed) return@play
+                                        if (playing) {
+                                            playerView.visibility = View.VISIBLE
+                                            playbackStatus.visibility = View.GONE
+                                            readyCameraNames += stream.camera.name
+                                        } else {
+                                            playbackStatus.text = "Reconnecting"
+                                            playbackStatus.visibility = View.VISIBLE
+                                            readyCameraNames -= stream.camera.name
+                                        }
+                                        refreshPictureInPictureAvailability()
+                                    }
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) { HttpsLiveFailure.UNAVAILABLE }
+                                if (closed) return@collectLatest
+                                endAlternatePip()
+                                snapshot.setImageDrawable(null)
+                                failed = true
+                                retry.text = "Try live"
+                                retry.contentDescription = "Try live for ${stream.camera.displayName}"
+                                retry.visibility = if (stream.alternateStream != null && result != HttpsLiveFailure.ACCESS_CHANGED) View.VISIBLE else View.GONE
+                                playbackStatus.text = when (result) {
+                                    HttpsLiveFailure.BUSY -> "TV playback limit"
+                                    HttpsLiveFailure.ACCESS_CHANGED -> "Camera unavailable"
+                                    else -> "Live unavailable"
+                                }
+                                playbackStatus.visibility = View.VISIBLE
+                                if (result != HttpsLiveFailure.ACCESS_CHANGED) {
+                                    val still = try { refreshBitmap(stream.camera.name, GROUP_SNAPSHOT_HEIGHT) }
+                                        catch (cancelled: CancellationException) { throw cancelled }
+                                        catch (_: Exception) { null }
+                                    currentCoroutineContext().ensureActive()
+                                    if (!closed && still != null) {
+                                        snapshot.setImageBitmap(still)
+                                        playbackStatus.text = "${playbackStatus.text} · Preview"
+                                    }
+                                }
+                            } finally {
+                                readyCameraNames -= stream.camera.name
+                                refreshPictureInPictureAvailability()
+                                playerView.visibility = View.INVISIBLE
+                                screenAwake.stopStream(awakeStream)
+                            }
+                        }
+                    }
+                }
+                return@apply
+            }
             fun reportFailure() {
                 if (closed) return
                 screenAwake.stopStream(awakeStream)
@@ -384,12 +492,21 @@ internal class NativeCameraGroupSurface(
                     }.also(jobs::add)
                 }
             }
-            if (BuildConfig.DOCUMENTATION_MODE && stream.uri.startsWith(DOCUMENTATION_URI_PREFIX)) {
-                // The optional provider supplies still images, not a playable transport.
+            if (stream.uri.isEmpty() || (BuildConfig.DOCUMENTATION_MODE && stream.uri.startsWith(DOCUMENTATION_URI_PREFIX))) {
                 playbackStatus.text = if (snapshot.drawable == null) "Preview unavailable" else "Preview"
                 snapshot.contentDescription = cameraPreviewStatus(
                     imageLoadedAtMillis(stream.camera.name), snapshot.drawable != null, unavailable = snapshot.drawable == null,
                 )
+                if (stream.uri.isEmpty()) activity.lifecycleScope.launch {
+                    activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        refreshBitmap(stream.camera.name, GROUP_SNAPSHOT_HEIGHT)?.let { picture ->
+                            if (!closed) {
+                                snapshot.setImageBitmap(picture)
+                                playbackStatus.text = "Preview"
+                            }
+                        }
+                    }
+                }.also(jobs::add)
             } else {
                 activity.lifecycleScope.launch {
                     activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -431,6 +548,20 @@ internal class NativeCameraGroupSurface(
     }
 
     private fun enterPictureInPicture() {
+        if (alternate != null) {
+            if (pipTransition?.isActive == true || closed || pictureInPictureActive) return
+            pipTransition = activity.lifecycleScope.launch {
+                if (alternate.refreshVisible(state.streams.map { it.camera.name }.toSet()) && !closed &&
+                    activity.lifecycle.currentState == Lifecycle.State.RESUMED) requestGroupPip()
+            }
+        } else requestGroupPip()
+    }
+
+    private fun endAlternatePip() {
+        if (alternate != null && pictureInPictureActive && activity.isInPictureInPictureMode) activity.finish()
+    }
+
+    private fun requestGroupPip() {
         if (
             !shouldOfferNativeCameraGroupPictureInPicture(
                 cameraCount = state.streams.size,
@@ -442,7 +573,7 @@ internal class NativeCameraGroupSurface(
         setPictureInPictureActive(true)
         val entered = onEnterPictureInPicture(
             PictureInPictureRequest(
-                title = state.title,
+                title = if (alternate != null) "Live video" else state.title,
                 subtitle = "${state.streams.size} cameras",
                 aspectRatio = pipAspectRatio(16, 9),
                 sourceRectHint = sourceRect,

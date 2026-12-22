@@ -209,6 +209,7 @@ internal object NativeNavigationStateCodec {
     )
 
     private fun writeSearchSelection(value: NativeSearchSelection) = Bundle().apply {
+        putString("scope", value.scope.name)
         putId("camera", value.cameraId)
         putId("object", value.objectId)
         putId("zone", value.zoneId)
@@ -216,6 +217,7 @@ internal object NativeNavigationStateCodec {
     }
 
     private fun readSearchSelection(value: Bundle) = NativeSearchSelection(
+        scope = enumValue<app.opah.tv.data.model.EventSearchScope>(value.id("scope")) ?: app.opah.tv.data.model.EventSearchScope.IMAGES,
         cameraId = value.id("camera"),
         objectId = value.id("object"),
         zoneId = value.id("zone"),

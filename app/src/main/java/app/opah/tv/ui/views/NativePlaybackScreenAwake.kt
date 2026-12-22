@@ -26,6 +26,7 @@ internal class NativePlaybackScreenAwake(
     private inner class Entry {
         var waiting = false
         var binding: Binding? = null
+        var external: PlaybackAwakeState? = null
     }
 
     private val policy = PlaybackScreenAwakePolicy()
@@ -72,6 +73,14 @@ internal class NativePlaybackScreenAwake(
         entry.binding?.dispose()
         entry.binding = null
         entry.waiting = false
+        entry.external = null
+        refresh()
+    }
+
+    fun externalVideo(stream: Stream, state: PlaybackAwakeState) {
+        val entry = entries[stream] ?: return
+        if (entry.external == state) return
+        entry.external = state
         refresh()
     }
 
@@ -128,7 +137,7 @@ internal class NativePlaybackScreenAwake(
         if (visible != wasVisible) entries.values.forEach { it.binding?.resetVideoEvidence() }
         wasVisible = visible
         val states = entries.values.map { entry ->
-            entry.binding?.state() ?: if (entry.waiting) PlaybackAwakeState.CONNECTING else PlaybackAwakeState.INACTIVE
+            entry.external ?: entry.binding?.state() ?: if (entry.waiting) PlaybackAwakeState.CONNECTING else PlaybackAwakeState.INACTIVE
         }
         val now = elapsedMillis()
         val decision = policy.update(states, visible, now)

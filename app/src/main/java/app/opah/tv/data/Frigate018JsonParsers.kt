@@ -12,6 +12,8 @@ import app.opah.tv.data.model.OnDemandRecordingStart
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -42,9 +44,14 @@ class Frigate018JsonParsers(
         )
     }
 
-    fun parseActiveMode(rawJson: String): String? = parseObject(rawJson)
-        ?.string("active_profile")
-        ?.takeIf(String::isNotBlank)
+    fun parseActiveMode(rawJson: String): String? {
+        val value = parseObject(rawJson)?.get("active_profile")
+        if (value == JsonNull) return null
+        require(value is JsonPrimitive && value.isString && value.content.isNotBlank()) {
+            "Frigate did not report the active Mode"
+        }
+        return value.content
+    }
 
     fun parseMotionSearchJobId(rawJson: String): String {
         val root = parseObject(rawJson) ?: error("Frigate returned an invalid Motion Search response")

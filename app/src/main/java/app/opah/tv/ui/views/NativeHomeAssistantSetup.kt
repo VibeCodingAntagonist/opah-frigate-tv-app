@@ -41,6 +41,7 @@ import app.opah.tv.OpahApplication
 import app.opah.tv.homeassistant.HomeAssistantConnectionPhase
 import app.opah.tv.homeassistant.HomeAssistantConnection
 import app.opah.tv.homeassistant.HomeAssistantSession
+import app.opah.tv.homeassistant.HomeAssistantSpeech
 import app.opah.tv.homeassistant.HomeAssistantDevice
 import app.opah.tv.homeassistant.HomeAssistantException
 import app.opah.tv.homeassistant.HomeAssistantSignIn
@@ -134,6 +135,36 @@ internal class NativeHomeAssistantSetup(
             catch (_: Exception) { status.text = "Opah could not save this setting" }
         }
     }
+    private val clips = button("Play video clips: Off") {
+        if (!allowed()) return@button
+        fun save(value: Boolean) { scope.launch {
+            if (!allowed()) return@launch
+            try { connection.setRichNotifications(clips = value); render() }
+            catch (_: Exception) { status.text = "Opah could not save this setting" }
+        } }
+        if (connection.allowClips()) save(false)
+        else android.app.AlertDialog.Builder(activity).setTitle("Allow video clips?")
+            .setMessage("Turn on message details to see Play clip on supported messages\nClips from Home Assistant play muted only when you choose them\nOn a TV connected only to Home Assistant, you can play clips even with text-only previews")
+            .setNegativeButton("Keep off", null).setPositiveButton("Allow clips") { _, _ -> save(true) }.show()
+    }
+    private val speech = button("Spoken messages: Off") {
+        if (!allowed()) return@button
+        fun save(choice: HomeAssistantSpeech) { scope.launch {
+            if (!allowed()) return@launch
+            try { connection.setRichNotifications(speech = choice); render() }
+            catch (_: Exception) { status.text = "Opah could not save this setting" }
+        } }
+        val choices = HomeAssistantSpeech.entries
+        android.app.AlertDialog.Builder(activity).setTitle("Spoken messages")
+            .setItems(choices.map { it.label }.toTypedArray()) { _, index ->
+                if (!allowed()) return@setItems
+                val choice = choices[index]
+                if (!choice.automatic) save(choice)
+                else android.app.AlertDialog.Builder(activity).setTitle("Read messages automatically?")
+                    .setMessage("Anyone nearby may hear messages, even over other apps\nOpah uses an offline TV voice when message details are on and no action PIN is required\n${choice.label} in TV time")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Read automatically") { _, _ -> save(choice) }.show()
+            }.show()
+    }
     private val actions = button("Allow automation buttons: Off") {
         if (!allowed()) return@button
         fun save(value: Boolean) { scope.launch {
@@ -143,7 +174,7 @@ internal class NativeHomeAssistantSetup(
         } }
         if (connection.allowActions()) save(false)
         else android.app.AlertDialog.Builder(activity).setTitle("Allow automation buttons?")
-            .setMessage("Buttons can change your home and temporarily take remote control\nOpah asks for your PIN if you require it or Home Assistant requests it")
+            .setMessage("Buttons can change your home, send a reply or open a link and temporarily take remote control\nYou confirm each action and enter your PIN when required")
             .setNegativeButton("Keep off", null).setPositiveButton("Allow buttons") { _, _ -> save(true) }.show()
     }
     private val popups = button("Allow TV pop-ups") {
@@ -234,7 +265,8 @@ internal class NativeHomeAssistantSetup(
             if (openNotifications != null) form.addView(notificationSettings)
         }
         if (!setupOnly && part != HomeAssistantSettingsPart.CONNECTION) {
-            form.addView(enabled); form.addView(details); form.addView(pictures); form.addView(actions)
+            form.addView(enabled); form.addView(details); form.addView(pictures); form.addView(clips)
+            form.addView(speech); form.addView(actions)
             form.addView(label("Pictures and button labels need Show message details\nPictures also follow Opah privacy settings", 12f))
             form.addView(notificationPermission); form.addView(popups)
             if (changePopupDuration != null) form.addView(popupDuration)
@@ -287,6 +319,8 @@ internal class NativeHomeAssistantSetup(
         enabled.visibility = if (configured) View.VISIBLE else View.GONE
         details.visibility = enabled.visibility
         pictures.visibility = enabled.visibility
+        clips.visibility = enabled.visibility
+        speech.visibility = enabled.visibility
         actions.visibility = enabled.visibility
         disconnect.visibility = if (configured || state.phase == HomeAssistantConnectionPhase.ERROR) View.VISIBLE else View.GONE
         popups.visibility = if (TvAlertOverlayPermission.isGranted(activity)) View.GONE else View.VISIBLE
@@ -299,15 +333,19 @@ internal class NativeHomeAssistantSetup(
         enabled.isEnabled = !busy && allowed()
         details.isEnabled = !busy && allowed()
         pictures.isEnabled = !busy && allowed()
+        clips.isEnabled = !busy && allowed()
+        speech.isEnabled = !busy && allowed()
         actions.isEnabled = !busy && allowed()
         disconnect.isEnabled = !busy && allowed()
         popups.isEnabled = !busy && allowed()
         popupDuration.isEnabled = !busy && allowed()
         notificationPermission.isEnabled = !busy && allowed()
-        if (setupOnly) listOf(enabled, details, pictures, actions, disconnect, popups, popupDuration, notificationPermission).forEach { it.visibility = View.GONE }
+        if (setupOnly) listOf(enabled, details, pictures, clips, speech, actions, disconnect, popups, popupDuration, notificationPermission).forEach { it.visibility = View.GONE }
         enabled.text = if (state.enabled) "Receive notifications: On" else "Receive notifications: Off"
         details.text = if (connection.showDetails()) "Show message details: On" else "Show message details: Off"
         pictures.text = if (connection.showImages()) "Show pictures: On" else "Show pictures: Off"
+        clips.text = if (connection.allowClips()) "Play video clips: On" else "Play video clips: Off"
+        speech.text = "Spoken messages: ${connection.speech().label}"
         actions.text = if (connection.allowActions()) "Allow automation buttons: On" else "Allow automation buttons: Off"
         status.text = if (!configured && !signInAvailable) "Home Assistant sign-in is unavailable on this TV\nCheck that Android System WebView is enabled in TV settings"
         else state.message ?: when (state.phase) {

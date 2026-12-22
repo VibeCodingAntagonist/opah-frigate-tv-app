@@ -82,11 +82,11 @@ internal fun NativeBrowseSelections.authorizedFor(access: NativeBrowseAccess): N
 }
 
 internal fun ActivitySearchFilters.nativeSelection() = NativeSearchSelection(
-    cameraId = cameraName, objectId = label, zoneId = zone, timeRange = timeRange,
+    cameraId = cameraName, objectId = label, zoneId = zone, timeRange = timeRange, scope = scope,
 )
 
 internal fun NativeSearchSelection.filters() = ActivitySearchFilters(
-    cameraName = cameraId, label = objectId, zone = zoneId, timeRange = timeRange,
+    cameraName = cameraId, label = objectId, zone = zoneId, timeRange = timeRange, scope = scope,
 )
 
 /** The current slot's end grows with the clock; only its fixed start identifies the period. */

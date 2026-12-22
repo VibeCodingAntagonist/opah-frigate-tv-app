@@ -21,6 +21,14 @@ import app.opah.tv.privacy.RecognitionDisclosure
 import app.opah.tv.playback.PlaybackKind
 import app.opah.tv.briefing.BriefingAudience
 
+internal fun Phase0UiState.guestAccountKey() =
+    app.opah.tv.privacy.guestAccountKey(activeProfile, snapshot?.user?.username)
+
+internal fun Phase0UiState.guestSelection(): Set<String> = app.opah.tv.privacy.guestCameras(
+    snapshot?.user?.allowedCameras.orEmpty(), privacy.privateCameraIds, privacy.guestCameraIds,
+    privacy.guestAccount, guestAccountKey(),
+)
+
 /** One UI projection; screens never receive an unscoped connected-state collection. */
 internal fun Phase0UiState.projectForPrivacy(
     engine: PrivacyDecisionEngine = PrivacyDecisionEngine(),
@@ -141,6 +149,7 @@ internal fun Phase0UiState.projectForPrivacy(
         ) != null
     }
     val projectedSettings = settings.visibleCopy(
+        account = guestAccountKey(),
         visibleCameraIds = visibleCameraIds,
         visibleGroups = visibleGroups,
         birdseyeVisible = !anyCameraHidden,
@@ -286,7 +295,7 @@ private fun Phase0UiState.privacySnapshot(allowedCameraIds: Set<String>): Privac
     } else {
         AuthorizationFreshness.UNKNOWN
     },
-    allowedCameraIds = allowedCameraIds.toSet(),
+    allowedCameraIds = if (privacy.guestModeActive) guestSelection() else allowedCameraIds.toSet(),
     guestMode = privacy.guestModeActive,
     privateCameraIds = privacy.privateCameraIds.toSet(),
     pinConfigured = privacy.pinConfigured,
@@ -328,12 +337,13 @@ private fun CameraGroup.visibleCopy(
 }
 
 private fun AppSettings.visibleCopy(
+    account: String?,
     visibleCameraIds: Set<String>,
     visibleGroups: List<CameraGroup>,
     birdseyeVisible: Boolean,
     clearRecentSearches: Boolean,
 ): AppSettings {
-    val visibleViews = savedCameraViews.mapNotNull { it.visibleCopy(visibleCameraIds) }
+    val visibleViews = savedCameraViews.mapNotNull { it.visibleCopy(visibleCameraIds, account) }
     val visibleViewIds = visibleViews.mapTo(mutableSetOf(), SavedCameraView::id)
     val visibleGroupIds = visibleGroups.mapTo(mutableSetOf(), CameraGroup::name)
     fun StartupTarget.safe(): StartupTarget = when (kind) {
@@ -357,7 +367,7 @@ private fun AppSettings.visibleCopy(
     )
 }
 
-private fun SavedCameraView.visibleCopy(visibleCameraIds: Set<String>): SavedCameraView? {
+private fun SavedCameraView.visibleCopy(visibleCameraIds: Set<String>, account: String?): SavedCameraView? {
     val visible = cameraNames.filter(visibleCameraIds::contains)
     if (visible.size < 2 || visible.size != cameraNames.distinct().size) return null
     return SavedCameraView(
@@ -367,6 +377,7 @@ private fun SavedCameraView.visibleCopy(visibleCameraIds: Set<String>): SavedCam
         secondCameraName = visible[1],
         thirdCameraName = visible.getOrNull(2),
         fourthCameraName = visible.getOrNull(3),
+        layoutsByAccount = layoutsByAccount.filterKeys { it == account },
     )
 }
 

@@ -173,6 +173,13 @@ sealed interface PersistenceInterruption {
 data class PlaybackTransition(
     val state: PlaybackCompatibilityState,
     val commands: List<PlaybackCommand> = emptyList(),
+    val attemptDiagnostic: PlaybackAttemptDiagnostic? = null,
+)
+
+data class PlaybackAttemptDiagnostic(
+    val attemptId: PlaybackAttemptId,
+    val candidate: PlaybackCandidate,
+    val failure: ClassifiedPlaybackFailure,
 )
 
 /**
@@ -260,6 +267,7 @@ class PlaybackCompatibilityReducer(
             )
 
             is PlaybackEvent.FirstFrame -> onFirstFrame(state, event)
+            is PlaybackEvent.RtspVideoTrackSelected -> onRtspVideoTrackSelected(state, event)
             is PlaybackEvent.VideoProgress -> onVideoProgress(state, event)
             is PlaybackEvent.AudioProgress -> onAudioProgress(state, event)
             is PlaybackEvent.AttemptFailed -> onAttemptFailed(state, event)
@@ -552,6 +560,9 @@ class PlaybackCompatibilityReducer(
                 attempt.id,
                 resolutionDeadline,
             ),
+            attemptDiagnostic = (interruption as? PersistenceInterruption.PlaybackFailure)?.let {
+                PlaybackAttemptDiagnostic(attempt.id, attempt.candidate, it.failure)
+            },
         )
     }
 
@@ -998,6 +1009,7 @@ class PlaybackCompatibilityReducer(
                                 failure = event.failure,
                             ),
                         ),
+                        attemptDiagnostic = PlaybackAttemptDiagnostic(attempt.id, attempt.candidate, event.failure),
                     )
                 }
             }
@@ -1005,6 +1017,46 @@ class PlaybackCompatibilityReducer(
             else -> unchanged(state)
         }
     }
+
+    private fun onRtspVideoTrackSelected(
+        state: PlaybackCompatibilityState.Attempting,
+        event: PlaybackEvent.RtspVideoTrackSelected,
+    ): PlaybackTransition {
+        val attempt = state.attempt
+        if (event.attemptId != attempt.id || attempt.candidate.alternativeConnection ||
+            attempt.phase != AttemptPhase.AWAITING_FIRST_FRAME || attempt.rtspVideoTrackSelected ||
+            event.elapsedMillis >= attempt.firstFrameDeadlineElapsedMillis
+        ) return unchanged(state)
+
+        val deadline = minOf(
+            state.run.totalDeadlineElapsedMillis,
+            maxOf(
+                attempt.firstFrameDeadlineElapsedMillis,
+                safeAdd(event.elapsedMillis, state.plan.budget.rtspSelectedTrackFrameTimeoutMillis),
+            ),
+        )
+        return PlaybackTransition(
+            state = state.copy(
+                run = state.run.accept(event.elapsedMillis),
+                attempt = attempt.copy(rtspVideoTrackSelected = true, firstFrameDeadlineElapsedMillis = deadline),
+            ),
+            commands = if (deadline == attempt.firstFrameDeadlineElapsedMillis) {
+                emptyList()
+            } else {
+                listOf(PlaybackCommand.AwaitFirstFrame(attempt.id, deadline))
+            },
+        )
+    }
+
+    private fun firstFrameTimeout(attempt: PlaybackAttempt) = ClassifiedPlaybackFailure(
+        category = FailureCategory.FIRST_FRAME_TIMEOUT,
+        phase = FailurePhase.FIRST_FRAME_PROBE,
+        diagnosticCode = if (attempt.rtspVideoTrackSelected) {
+            PlaybackDiagnosticCode.FIRST_FRAME_AFTER_TRACK_SELECTION_TIMEOUT
+        } else {
+            PlaybackDiagnosticCode.FIRST_FRAME_TIMEOUT
+        },
+    )
 
     private fun onFirstFrame(
         state: PlaybackCompatibilityState.Attempting,
@@ -1018,22 +1070,25 @@ class PlaybackCompatibilityReducer(
         if (event.elapsedMillis >= state.attempt.firstFrameDeadlineElapsedMillis) {
             return handleFailure(
                 state,
-                    ClassifiedPlaybackFailure(
-                        category = FailureCategory.FIRST_FRAME_TIMEOUT,
-                        phase = FailurePhase.FIRST_FRAME_PROBE,
-                        diagnosticCode = PlaybackDiagnosticCode.FIRST_FRAME_TIMEOUT,
-                    ),
+                firstFrameTimeout(state.attempt),
                 event.elapsedMillis,
             )
         }
-        val stableDeadline = safeAdd(event.elapsedMillis, state.plan.budget.stableDwellMillis)
-        if (stableDeadline > state.run.totalDeadlineElapsedMillis) {
+        val normalStableDeadline = safeAdd(event.elapsedMillis, state.plan.budget.stableDwellMillis)
+        if (normalStableDeadline > state.run.totalDeadlineElapsedMillis) {
             return releaseForTerminalCause(
                 state,
                 state.run.accept(event.elapsedMillis),
                 PlaybackTerminalCause.TimeBudgetExhausted,
             )
         }
+        // Media3 may present the first RTSP frame ahead of the playback clock. Give that
+        // measured gap time to close before requiring continuing frames, within the run budget.
+        val catchUpMillis = if (state.attempt.rtspVideoTrackSelected && !state.attempt.candidate.alternativeConnection) {
+            event.rtspFirstFrameLeadMillis.coerceIn(0, state.plan.budget.rtspSelectedTrackFrameTimeoutMillis)
+        } else 0
+        val availableCatchUp = (state.run.totalDeadlineElapsedMillis - normalStableDeadline - 1).coerceAtLeast(0)
+        val stableDeadline = safeAdd(normalStableDeadline, minOf(catchUpMillis, availableCatchUp))
         val run = state.run.accept(event.elapsedMillis)
         val attempt = state.attempt.copy(
             phase = AttemptPhase.VERIFYING_STABILITY,
@@ -1078,16 +1133,33 @@ class PlaybackCompatibilityReducer(
                 PlaybackTerminalCause.TimeBudgetExhausted,
             )
         }
-        return PlaybackTransition(
-            PlaybackCompatibilityState.Attempting(
-                run = state.run.accept(event.elapsedMillis),
-                attempt = state.attempt.copy(
-                    latestVideoProgressSequence = event.sequence,
-                    lastVideoProgressElapsedMillis = event.elapsedMillis,
-                    videoProgressEventCount = state.attempt.videoProgressEventCount + 1,
-                ),
+        val budget = state.plan.budget
+        val continuousSince = if (event.elapsedMillis - previousProgress <= budget.stableProgressFreshnessMillis) {
+            state.attempt.continuousVideoProgressSinceMillis ?: firstFrame
+        } else {
+            event.elapsedMillis
+        }
+        val progressing = PlaybackCompatibilityState.Attempting(
+            run = state.run.accept(event.elapsedMillis),
+            attempt = state.attempt.copy(
+                latestVideoProgressSequence = event.sequence,
+                lastVideoProgressElapsedMillis = event.elapsedMillis,
+                videoProgressEventCount = state.attempt.videoProgressEventCount + 1,
+                continuousVideoProgressSinceMillis = continuousSince,
             ),
         )
+        // A first frame released ahead of the RTSP clock can be followed by silence. Only shorten
+        // the wait once real ongoing output proves the clock has caught up.
+        val earlyWindow = budget.earlyStableVideoProgressMillis
+        if (earlyWindow != null && state.attempt.rtspVideoTrackSelected &&
+            !state.attempt.candidate.alternativeConnection &&
+            event.elapsedMillis < requireNotNull(state.attempt.stableDeadlineElapsedMillis) &&
+            event.elapsedMillis - continuousSince >= earlyWindow &&
+            progressing.attempt.hasFreshAudioProgress(firstFrame, event.elapsedMillis, budget.stableProgressFreshnessMillis)
+        ) {
+            return beginPersistence(progressing, event.elapsedMillis)
+        }
+        return PlaybackTransition(progressing)
     }
 
     private fun onAudioProgress(
@@ -1148,11 +1220,7 @@ class PlaybackCompatibilityReducer(
                 } else {
                     handleFailure(
                         state,
-                        ClassifiedPlaybackFailure(
-                            category = FailureCategory.FIRST_FRAME_TIMEOUT,
-                            phase = FailurePhase.FIRST_FRAME_PROBE,
-                            diagnosticCode = PlaybackDiagnosticCode.FIRST_FRAME_TIMEOUT,
-                        ),
+                        firstFrameTimeout(state.attempt),
                         event.elapsedMillis,
                     )
                 }
@@ -1181,12 +1249,9 @@ class PlaybackCompatibilityReducer(
                         state.attempt.lastVideoProgressElapsedMillis?.let {
                             it > firstFrame && it < event.elapsedMillis && it >= freshnessFloor
                         } == true
-                    val audioProgressIsFresh =
-                        state.attempt.candidate.audioMode == AudioMode.VIDEO_ONLY ||
-                            state.attempt.audioProgressEventCount > 0 &&
-                            state.attempt.lastAudioProgressElapsedMillis?.let {
-                                it > firstFrame && it < event.elapsedMillis && it >= freshnessFloor
-                            } == true
+                    val audioProgressIsFresh = state.attempt.hasFreshAudioProgress(
+                        firstFrame, event.elapsedMillis, state.plan.budget.stableProgressFreshnessMillis,
+                    )
                     when {
                         !videoProgressIsFresh -> handleFailure(
                             state,
@@ -1246,7 +1311,10 @@ class PlaybackCompatibilityReducer(
             recordGeneration = recordGeneration,
             failure = failure,
         )
-        return transition.copy(commands = transition.commands + listOfNotNull(recordFailure))
+        return transition.copy(
+            commands = transition.commands + listOfNotNull(recordFailure),
+            attemptDiagnostic = PlaybackAttemptDiagnostic(state.attempt.id, state.attempt.candidate, failure),
+        )
     }
 
     private fun afterReleaseForFailure(
@@ -1482,6 +1550,15 @@ class PlaybackCompatibilityReducer(
                 PlaybackCommand.ForceReleaseAttempt(state.attempt.id),
                 PlaybackCommand.CancelReleaseDeadline(state.attempt.id),
             ) + transition.commands,
+            attemptDiagnostic = if (result is PlaybackResult.Cancelled) null else PlaybackAttemptDiagnostic(
+                state.attempt.id,
+                state.attempt.candidate,
+                ClassifiedPlaybackFailure(
+                    FailureCategory.DEVICE_RESOURCE_OR_DECODER_LIMIT,
+                    FailurePhase.RENDERER,
+                    PlaybackDiagnosticCode.RELEASE_FAILED,
+                ),
+            ),
         )
     }
 
@@ -1541,9 +1618,15 @@ class PlaybackCompatibilityReducer(
         val run = state.run.accept(atMillis)
         val persistenceDeadline = safeAdd(atMillis, run.plan.budget.persistenceTimeoutMillis)
         val attempt = state.attempt.copy(phase = AttemptPhase.VERIFIED)
-        if (attempt.candidate.alternativeConnection) return PlaybackTransition(
+        val sessionOnly = when {
+            attempt.candidate.alternativeConnection -> PersistenceFailureReason.SESSION_ONLY_CONNECTION
+            state.plan.persistentSourceScope?.let { it != attempt.candidate.sourceScope } == true ->
+                PersistenceFailureReason.SESSION_ONLY_FALLBACK
+            else -> null
+        }
+        if (sessionOnly != null) return PlaybackTransition(
             PlaybackCompatibilityState.UnpersistedLive(run, attempt, strategy,
-                PlaybackResult.UnpersistedLive(attempt.candidate, PersistenceFailureReason.SESSION_ONLY_CONNECTION,
+                PlaybackResult.UnpersistedLive(attempt.candidate, sessionOnly,
                     run.attemptsStarted)),
         )
         return PlaybackTransition(
@@ -1565,6 +1648,12 @@ class PlaybackCompatibilityReducer(
             ),
         )
     }
+
+    private fun PlaybackAttempt.hasFreshAudioProgress(firstFrame: Long, now: Long, freshnessMillis: Long): Boolean =
+        candidate.audioMode == AudioMode.VIDEO_ONLY ||
+            audioProgressEventCount > 0 && lastAudioProgressElapsedMillis?.let {
+                it > firstFrame && it < now && it >= now - freshnessMillis
+            } == true
 
     private fun persistenceFailed(
         state: PlaybackCompatibilityState.Persisting,

@@ -11,6 +11,8 @@ import app.opah.tv.data.model.AppSettings
 import app.opah.tv.data.model.AppearanceMode
 import app.opah.tv.data.model.CustomThemeColors
 import app.opah.tv.data.model.SavedCameraView
+import app.opah.tv.data.model.CameraTileRect
+import app.opah.tv.data.model.validSavedLayout
 import app.opah.tv.data.model.ThemeColorPolicy
 import app.opah.tv.data.model.StreamPreference
 import app.opah.tv.data.model.StartupTarget
@@ -139,6 +141,7 @@ class SettingsRepository(
         val secondCameraName: String,
         val thirdCameraName: String? = null,
         val fourthCameraName: String? = null,
+        val layoutsByAccount: Map<String, Map<String, CameraTileRect>> = emptyMap(),
     ) {
         fun toModel() = SavedCameraView(
             id,
@@ -147,6 +150,7 @@ class SettingsRepository(
             secondCameraName,
             thirdCameraName,
             fourthCameraName,
+            layoutsByAccount,
         )
 
         companion object {
@@ -157,6 +161,7 @@ class SettingsRepository(
                 view.secondCameraName,
                 view.thirdCameraName,
                 view.fourthCameraName,
+                view.layoutsByAccount,
             )
         }
     }
@@ -252,12 +257,16 @@ internal fun sanitizeSavedCameraViews(views: List<SavedCameraView>): List<SavedC
                 secondCameraName = cameras[1],
                 thirdCameraName = cameras.getOrNull(2),
                 fourthCameraName = cameras.getOrNull(3),
+                layoutsByAccount = view.layoutsByAccount.filter { (account, tiles) ->
+                    account.matches(LAYOUT_ACCOUNT_KEY) && validSavedLayout(cameras, tiles)
+                },
             )
         }
     }.distinctBy(SavedCameraView::id)
         .takeLast(MAX_SAVED_CAMERA_VIEWS)
 
 private const val MAX_SAVED_VIEW_ID_LENGTH = 80
+private val LAYOUT_ACCOUNT_KEY = Regex("[0-9a-f]{64}")
 private const val MAX_SAVED_VIEW_NAME_LENGTH = 40
 private const val MAX_SAVED_CAMERA_VIEWS = 20
 private const val MIN_CAMERAS_PER_VIEW = 2

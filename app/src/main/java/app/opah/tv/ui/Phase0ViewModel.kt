@@ -23,6 +23,15 @@ import app.opah.tv.data.network.PtzCommand
 import app.opah.tv.data.network.PtzConnectionState
 import app.opah.tv.data.network.PtzConnectionStatus
 import app.opah.tv.data.network.toOpahFailure
+import app.opah.tv.data.HistoryExport
+import app.opah.tv.data.HistoryExportStatus
+import app.opah.tv.data.IncidentArchive
+import app.opah.tv.data.MediaMaintenance
+import app.opah.tv.data.LocalAccounts
+import app.opah.tv.data.ServerAdminAccess
+import app.opah.tv.data.copyRecording
+import app.opah.tv.data.shareRecordingFile
+import app.opah.tv.data.writeIncidentArchive
 import app.opah.tv.data.realtime.CameraScopeState
 import app.opah.tv.data.realtime.RealtimeAuthenticationState
 import app.opah.tv.data.model.Camera
@@ -32,6 +41,7 @@ import app.opah.tv.data.model.AppearanceMode
 import app.opah.tv.data.model.BatchExportItem
 import app.opah.tv.data.model.BatchExportRequest
 import app.opah.tv.data.model.ConnectionProfile
+import app.opah.tv.data.model.FrigateUserProfile
 import app.opah.tv.data.model.CustomThemeColors
 import app.opah.tv.data.model.DeviceDiagnostics
 import app.opah.tv.data.model.DiscoverySnapshot
@@ -43,6 +53,7 @@ import app.opah.tv.data.model.LiveStreamOption
 import app.opah.tv.data.model.IncidentDraft
 import app.opah.tv.data.model.MotionActivity
 import app.opah.tv.data.model.MotionSearchRequest
+import app.opah.tv.data.model.MotionSearchPoint
 import app.opah.tv.data.model.MotionSearchJobState
 import app.opah.tv.data.model.MotionSearchResult
 import app.opah.tv.data.model.RecordingHourSummary
@@ -52,6 +63,9 @@ import app.opah.tv.data.model.ReviewCounts
 import app.opah.tv.data.model.ReviewSeverity
 import app.opah.tv.data.model.SearchEvent
 import app.opah.tv.data.model.SavedCameraView
+import app.opah.tv.data.model.CameraTileRect
+import app.opah.tv.data.model.initialSavedLayout
+import app.opah.tv.data.model.validSavedLayout
 import app.opah.tv.data.model.RecordingExport
 import app.opah.tv.data.model.FrigateInformationSummary
 import app.opah.tv.data.model.StreamPreference
@@ -140,13 +154,11 @@ import kotlinx.coroutines.sync.withLock
 import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.io.File
-import java.io.FileOutputStream
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import okhttp3.Request
 
 data class InformationUiState(
     val loading: Boolean = false,
@@ -167,6 +179,7 @@ data class ExportsUiState(
     val incidentsErrorMessage: String? = null,
     val selectedIncidentId: String? = null,
     val explicitlyCreatedEmptyIncidentIds: Set<String> = emptySet(),
+    val savingArchive: Boolean = false,
     val operationBusy: Boolean = false,
     val operationMessage: String? = null,
 )
@@ -224,6 +237,8 @@ data class PrivacyUiState(
     val epoch: Long = 0L,
     val guestModeActive: Boolean = false,
     val startInGuestMode: Boolean = false,
+    val guestAccount: String? = null,
+    val guestCameraIds: Set<String> = emptySet(),
     val privateCameraIds: Set<String> = emptySet(),
     val guestModeFrigateModes: Set<String> = emptySet(),
     val pinConfigured: Boolean = false,
@@ -310,12 +325,16 @@ data class CameraGroupStream(
     val camera: Camera,
     val uri: String,
     val videoMimeType: String? = null,
+    val alternateStream: LiveStreamOption? = null,
 )
 
 data class CameraGroupViewUiState(
     val title: String,
     val streams: List<CameraGroupStream>,
     val decoderWarning: Boolean = false,
+    val alternate: Boolean = false,
+    val proxyOnly: Boolean = false,
+    val layout: Map<String, CameraTileRect>? = null,
 )
 
 data class MonitorModeUiState(
@@ -559,6 +578,23 @@ class Phase0ViewModel private constructor(
     private var updateCheckJob: Job? = null
     private var automaticUpdateCheckJob: Job? = null
     private var exportsLoadJob: Job? = null
+    private var exportsLoadScope: ExportLoadScope? = null
+
+    private data class ExportLoadScope(
+        val profile: ConnectionProfile,
+        val user: FrigateUserProfile,
+        val version: String,
+        val supportsIncidents: Boolean,
+        val privacyEpoch: Long,
+    )
+
+    private fun exportLoadScope(state: Phase0UiState): ExportLoadScope? {
+        val profile = state.activeProfile ?: return null
+        val snapshot = state.snapshot ?: return null
+        if (state.privacy.loading) return null
+        return ExportLoadScope(profile, snapshot.user, snapshot.frigateVersion,
+            snapshot.capabilities.supports(FrigateFeature.EXPORT_CASES), state.privacy.epoch)
+    }
     private var motionSearchJob: Job? = null
     private var motionSearchRequestId: Long = 0
     private var pendingCameraName: String? = null
@@ -607,7 +643,7 @@ class Phase0ViewModel private constructor(
         return NativeBrowseAccess(
             profileKey = nativeBrowseProfileKey(),
             reviewCameraIds = visibleCameraNames(PrivacySurface.ACTIVITY).intersect(cameraIds),
-            historyCameraIds = visibleCameraNames(PrivacySurface.HISTORY).intersect(cameraIds),
+            historyCameraIds = historyCameras().mapTo(mutableSetOf(), Camera::name),
             searchCameraIds = visibleCameraNames(PrivacySurface.SEARCH).intersect(cameraIds),
             features = FrigateFeature.entries.filterTo(mutableSetOf(), snapshot.capabilities::supports),
             nowSeconds = System.currentTimeMillis() / 1_000.0,
@@ -672,13 +708,15 @@ class Phase0ViewModel private constructor(
                                     epoch = repositoryState.policy.epoch,
                                     guestModeActive = repositoryState.policy.guestModeActive,
                                     startInGuestMode = repositoryState.policy.startInGuestMode,
+                                    guestAccount = repositoryState.policy.guestAccount,
+                                    guestCameraIds = repositoryState.policy.guestCameraIds,
                                     privateCameraIds = repositoryState.policy.privateCameraIds,
                                     guestModeFrigateModes = repositoryState.policy.guestModeFrigateModes,
                                     pinConfigured = repositoryState.pinConfigured,
                                     pinRecordCorrupt = repositoryState.pinRecordCorrupt,
-                                    protectedScopes = repositoryState.protectedScopes,
+                                    protectedScopes = repositoryState.effectiveScopes,
                                     unlockedScopes = proof?.scopes.orEmpty(),
-                                    pinSelectionsUnlocked = proof != null,
+                                    pinSelectionsUnlocked = proof != null && !repositoryState.policy.guestModeActive,
                                     ownerRecognitionDisclosure = repositoryState.policy.ownerRecognitionDisclosure,
                                     guestRecognitionDisclosure = repositoryState.policy.guestRecognitionDisclosure,
                                     globalNotificationDisclosure = repositoryState.policy.globalNotificationDisclosure,
@@ -694,6 +732,13 @@ class Phase0ViewModel private constructor(
                         current.copy(privacy = privacy)
                     }
                     val currentPrivacy = _state.value.privacy
+                    if (currentPrivacy.guestModeActive && !previousPrivacy.guestModeActive) {
+                        container.revokeSingleLivePlayback()
+                        if (_state.value.monitorMode != null) closeMonitorMode()
+                        if (_state.value.cameraGroupView != null) closeCameraGroup()
+                        if (_state.value.playback != null) closePlayback()
+                        _state.update { it.copy(tvAlertNavigation = null, liveActions = LiveActionsUiState()) }
+                    }
                     if (
                         currentPrivacy.epoch != previousPrivacy.epoch ||
                         currentPrivacy.available != previousPrivacy.available ||
@@ -777,7 +822,7 @@ class Phase0ViewModel private constructor(
                 _state.update { it.copy(savedProfile = profile) }
 
                 val canRestore = profile != null && (
-                    profile.withoutSignIn || withContext(Dispatchers.IO) {
+                    profile.proxyId != null || profile.withoutSignIn || withContext(Dispatchers.IO) {
                         container.cookieJar.hasUnexpiredSession() || sessionManager.hasSavedCredential()
                     }
                 )
@@ -952,6 +997,21 @@ class Phase0ViewModel private constructor(
         onResult: (Result<String>) -> Unit,
     ): Job? = submitConnection(rawUrl, username, password, rtspHostOverride, rtspPortText, withoutSignIn, true, onResult)
 
+    internal fun submitProxyConnection(
+        rawUrl: String,
+        username: String,
+        password: String,
+        credentials: app.opah.tv.data.network.ProxyCredentials,
+        testOnly: Boolean,
+        onResult: (Result<String>) -> Unit,
+    ): Job? {
+        if (username.isBlank() != password.isBlank()) {
+            onResult(Result.failure(IllegalArgumentException("Enter both Frigate sign-in fields or leave both empty")))
+            return null
+        }
+        return submitConnection(rawUrl, username, password, "", "8554", false, testOnly, onResult, credentials)
+    }
+
     private fun submitConnection(
         rawUrl: String,
         username: String,
@@ -961,6 +1021,7 @@ class Phase0ViewModel private constructor(
         withoutSignIn: Boolean,
         testOnly: Boolean,
         onResult: ((Result<String>) -> Unit)? = null,
+        proxyCredentials: app.opah.tv.data.network.ProxyCredentials? = null,
     ): Job? {
         if (!container.canManageConnectionSetup()) {
             onResult?.invoke(Result.failure(IllegalStateException("Unlock settings before changing a connection")))
@@ -976,6 +1037,7 @@ class Phase0ViewModel private constructor(
             rtspHostOverride = rtspHostOverride,
             rtspPort = rtspPortText.toIntOrNull() ?: -1,
             withoutSignIn = withoutSignIn,
+            proxyId = proxyCredentials?.let { java.util.UUID.randomUUID().toString() },
         ).getOrElse { error ->
             if (onResult == null) {
                 _state.update { it.copy(errorMessage = error.message ?: "Invalid connection settings") }
@@ -990,7 +1052,37 @@ class Phase0ViewModel private constructor(
         beginConnectionWork(if (testOnly) "Testing connection…" else "Connecting…")
         return viewModelScope.launch {
             try {
-                val message = if (testOnly) {
+                val oldProxyId = _state.value.savedProfile?.proxyId
+                val message = if (proxyCredentials != null) {
+                    val connection = container.proxyConnections.stage(profile, proxyCredentials, password.takeUnless { profile.withoutSignIn }.orEmpty())
+                    var installed = false
+                    try {
+                        val user = app.opah.tv.setup.FrigateSetupCheck().checkProxy(profile, connection)
+                        if (!isActive || generation != connectionRequestGeneration || !container.canManageConnectionSetup()) return@launch
+                        if (testOnly) {
+                            val summary = if (user.allowedCameras.isEmpty()) "Signed in • No cameras available to check live video"
+                                else "Connected • Live video connection checked"
+                            _state.update { it.copy(loading = false, connectionWorkInProgress = false, statusMessage = summary, errorMessage = null) }
+                            summary
+                        } else {
+                            val bootstrap = container.proxyConnections.install(connection,
+                                prepare = { repository.discoverEssential(profile, user) },
+                                save = {
+                                    check(container.canManageConnectionSetup() && generation == connectionRequestGeneration)
+                                    profileRepository.save(profile)
+                                },
+                            )
+                            installed = true
+                            container.proxyConnections.retire(oldProxyId)
+                            clearImageCaches()
+                            publishConnected(profile, bootstrap)
+                            startEnrichment(profile, bootstrap)
+                            "Connected"
+                        }
+                    } finally {
+                        if (!installed) connection.close()
+                    }
+                } else if (testOnly) {
                     val cameraCount = if (profile.withoutSignIn) {
                         app.opah.tv.setup.FrigateSetupCheck().check(profile, "").allowedCameras.size
                     } else sessionManager.testConnection(profile, password) { user ->
@@ -1012,6 +1104,7 @@ class Phase0ViewModel private constructor(
                     val user = sessionManager.signIn(profile, signInPassword, canPersist = container::canManageConnectionSetup)
                     val bootstrap = repository.discoverEssential(profile, user)
                     if (!isActive || generation != connectionRequestGeneration) return@launch
+                    container.proxyConnections.retire(oldProxyId)
                     clearImageCaches()
                     publishConnected(profile, bootstrap)
                     startEnrichment(profile, bootstrap)
@@ -1029,7 +1122,8 @@ class Phase0ViewModel private constructor(
                     _state.update {
                         it.copy(loading = false, connectionWorkInProgress = false, statusMessage = previousStatus)
                     }
-                    onResult(Result.failure(IllegalStateException(error.toOpahFailure().userMessage)))
+                    val message = if (proxyCredentials != null && error is IllegalStateException) error.message else null
+                    onResult(Result.failure(IllegalStateException(message ?: error.toOpahFailure().userMessage)))
                 }
             }
         }.also { request ->
@@ -1109,7 +1203,19 @@ class Phase0ViewModel private constructor(
         }
     }
 
+    internal fun signOutAfterAccountChange(profile: ConnectionProfile?, username: String?) {
+        val state = _state.value
+        if (profile == null || username == null || state.activeProfile != profile || state.snapshot?.user?.username != username) return
+        logout()
+        _state.update {
+            if (it.activeProfile == profile) it.copy(activeProfile = null, snapshot = null, playback = null, loading = true)
+            else it
+        }
+    }
+
     fun logout(forgetServer: Boolean = false) {
+        pendingIncidentArchive = null
+        cancelIncidentArchive()
         if (BuildConfig.DOCUMENTATION_MODE) {
             setDocumentationScenario("SETUP")
             return
@@ -1125,6 +1231,7 @@ class Phase0ViewModel private constructor(
         activitySearchJob?.cancel()
         activitySearchRequestId += 1
         exportsLoadJob?.cancel()
+        exportsLoadScope = null
         motionSearchJob?.cancel()
         motionSearchRequestId += 1
         enrichmentJob?.cancel()
@@ -1151,7 +1258,8 @@ class Phase0ViewModel private constructor(
                 runCatching { container.briefingStore.deleteProfile(profileKey) }
                     .onFailure { error -> logger.warning("Removing saved briefing state failed", error) }
             }
-            sessionManager.signOut(profile, forgetServer)
+            if (profile?.proxyId != null) container.proxyConnections.retire(profile.proxyId)
+            sessionManager.signOut(profile?.takeIf { it.proxyId == null }, forgetServer)
             _state.update {
                 it.copy(
                     loading = false,
@@ -1742,24 +1850,45 @@ class Phase0ViewModel private constructor(
             issuePrivacyGrant(PrivacySurface.LIVE_PLAYBACK, PrivacyTarget.Camera(camera.name)) != null
 
     /** Explicit alternative; never sets a preference or enters the RTSP strategy store. */
-    fun playUsingHttps(camera: Camera, streamName: String? = null) {
+    internal fun canPlayUsingWebRtc(camera: Camera, streamName: String? = null): Boolean {
+        val profile = _state.value.activeProfile ?: return false
+        // ICE connects directly to the media peer. Proxy-only profiles keep their scoped HTTP route.
+        return profile.proxyId == null && !profile.withoutSignIn &&
+            app.opah.tv.playback.canOfferHttpsLive(profile.apiBaseUrl) && canPlayUsingHttps(camera, streamName)
+    }
+
+    fun playUsingHttps(camera: Camera, streamName: String? = null, webRtc: Boolean = false, detail: String = "Live video") {
         val current = _state.value
         val latest = current.snapshot?.cameras?.firstOrNull { it.name == camera.name } ?: return
         if (!canPlayUsingHttps(latest, streamName)) return
+        if (webRtc && !canPlayUsingWebRtc(latest, streamName)) return
         val option = httpsLiveOption(current, latest.name, streamName) ?: return
         _state.update { it.copy(playback = PlaybackRequest(latest.displayName, "", PlaybackKind.LIVE,
             cameraName = latest.name, liveStreamName = option.streamName,
-            httpsLiveRequestId = java.util.UUID.randomUUID().toString(), detail = "Live video"),
+            httpsLiveRequestId = java.util.UUID.randomUUID().toString(), detail = detail, receiveOnlyWebRtc = webRtc),
             activeCameraName = latest.name, errorMessage = null) }
     }
 
+    internal suspend fun prepareGroupHttpLive(group: CameraGroupViewUiState, tile: CameraGroupStream): app.opah.tv.playback.AuthenticatedHttpLive? {
+        if (!group.alternate || group.streams.none { it === tile }) return null
+        val source = tile.alternateStream ?: return null
+        val request = PlaybackRequest(tile.camera.displayName, "", PlaybackKind.LIVE, cameraName = tile.camera.name,
+            liveStreamName = source.streamName, httpsLiveRequestId = java.util.UUID.randomUUID().toString())
+        return prepareHttpLive(request) { _state.value.cameraGroupView === group && _state.value.playback == null && _state.value.monitorMode == null }
+    }
+
     internal suspend fun prepareAuthenticatedHttpLive(request: PlaybackRequest, automaticRequestId: String? = null): app.opah.tv.playback.AuthenticatedHttpLive? {
+        return prepareHttpLive(request) {
+            if (automaticRequestId != null) {
+                automaticLiveRecoveryEnabled() && _state.value.playback?.let { it.liveCompatibilityRequestId == automaticRequestId &&
+                    it.kind == PlaybackKind.LIVE && !it.compatibilityTest } == true
+            } else _state.value.playback?.httpsLiveRequestId == request.httpsLiveRequestId && request.httpsLiveRequestId != null
+        }
+    }
+
+    private suspend fun prepareHttpLive(request: PlaybackRequest, currentRequestMatches: () -> Boolean): app.opah.tv.playback.AuthenticatedHttpLive? {
         val current = _state.value
-        fun currentRequestMatches(): Boolean = if (automaticRequestId != null) {
-            _state.value.playback?.let { it.liveCompatibilityRequestId == automaticRequestId &&
-                it.kind == PlaybackKind.LIVE && !it.compatibilityTest } == true
-        } else _state.value.playback?.httpsLiveRequestId == request.httpsLiveRequestId && request.httpsLiveRequestId != null
-        if (!currentRequestMatches() || (automaticRequestId != null && !automaticLiveRecoveryEnabled())) return null
+        if (!currentRequestMatches()) return null
         val profile = current.activeProfile ?: return null
         if (!app.opah.tv.playback.useAuthenticatedLive(request, profile.apiBaseUrl, profile.withoutSignIn)) return null
         val snapshot = current.snapshot ?: return null
@@ -1767,8 +1896,10 @@ class Phase0ViewModel private constructor(
         val streamName = request.liveStreamName ?: return null
         if (!canPlayUsingHttps(camera, streamName)) return null
         val stream = camera.streams.firstOrNull { it.streamName == request.liveStreamName } ?: return null
-        val uri = app.opah.tv.playback.httpLiveUri(profile.apiBaseUrl, stream.streamName) ?: return null
+        if (request.receiveOnlyWebRtc && !canPlayUsingWebRtc(camera, streamName)) return null
+        val uri = app.opah.tv.playback.httpLiveUri(profile.apiBaseUrl, stream.streamName, request.receiveOnlyWebRtc) ?: return null
         val grant = issuePrivacyGrant(PrivacySurface.LIVE_PLAYBACK, PrivacyTarget.Camera(camera.name)) ?: return null
+        val proxy = profile.proxyId?.let { container.proxyConnections.current(profile) ?: return null }
         var ownedLocalTransport: app.opah.tv.playback.LocalHttpLiveTransport? = null
         var handedOff = false
         try {
@@ -1781,25 +1912,28 @@ class Phase0ViewModel private constructor(
             val lease = app.opah.tv.playback.HttpsAccessLease(localAllowed = {
                 val latest = _state.value
                 latest.activeProfile == profile && currentRequestMatches() &&
-                    (if (profile.withoutSignIn) latest.savedProfile == profile && local?.isCurrent() != false
+                    (if (proxy != null) container.proxyConnections.current(profile) === proxy &&
+                        (profile.withoutSignIn || proxy.hasUnexpiredSession())
+                    else if (profile.withoutSignIn) latest.savedProfile == profile && local?.isCurrent() != false
                         else container.cookieJar.hasUnexpiredSession()) &&
                     revalidatePrivacyGrant(grant) && latest.snapshot?.user == snapshot.user &&
                     latest.snapshot?.cameras?.any { it.name == camera.name && it.streams.any { source -> source.streamName == stream.streamName } } == true
             }, fetchFreshScope = {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     // Local discovery and media share one pinned, credential-free network context.
-                    val client = local?.client ?: container.httpClient.newBuilder()
+                    val client = local?.client ?: (proxy?.client ?: container.httpClient).newBuilder()
                         .callTimeout(2, java.util.concurrent.TimeUnit.SECONDS)
-                        .apply { if (profile.withoutSignIn) cookieJar(okhttp3.CookieJar.NO_COOKIES) }
+                        .apply { if (profile.withoutSignIn && proxy == null) cookieJar(okhttp3.CookieJar.NO_COOKIES) }
                         .build()
                     val gateway = app.opah.tv.data.network.FrigateApiClient(client,
-                        if (profile.withoutSignIn) app.opah.tv.playback.AnonymousLiveSessionCookies else container.cookieJar)
+                        if (profile.withoutSignIn) app.opah.tv.playback.AnonymousLiveSessionCookies else container.cookieJar,
+                        proxyTransport = proxy?.let { session -> { client to session } })
                     val scopeProfile = if (local != null) profile.copy(apiBaseUrl = local.scopeBaseUrl) else profile
                     try {
                         val user = gateway.refreshSession(scopeProfile)
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         if (user != snapshot.user) {
-                            if (local == null) invalidateHttpLiveScope(profile, ::currentRequestMatches)
+                            if (local == null) invalidateCameraAccess(profile, currentRequestMatches)
                             false
                         } else {
                             val config = gateway.getConfig(scopeProfile)
@@ -1818,7 +1952,7 @@ class Phase0ViewModel private constructor(
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (error: Exception) {
                         if (local == null && (error is AuthenticationExpiredException || error.toOpahFailure().httpStatus in setOf(401, 403))) {
-                            invalidateHttpLiveScope(profile, ::currentRequestMatches)
+                            invalidateCameraAccess(profile, currentRequestMatches)
                         }
                         false
                     }
@@ -1826,7 +1960,17 @@ class Phase0ViewModel private constructor(
             }, elapsedMillis = SystemClock::elapsedRealtime)
             if (!lease.refresh()) return null
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            val live = app.opah.tv.playback.AuthenticatedHttpLive(uri, lease::allowed, lease::refresh, local, profile.withoutSignIn)
+            val live = app.opah.tv.playback.AuthenticatedHttpLive(uri, lease::allowed, lease::refresh, local,
+                profile.withoutSignIn, proxyClient = proxy?.client,
+                talkAllowed = {
+                    request.receiveOnlyWebRtc && !profile.withoutSignIn && proxy == null &&
+                        !_state.value.privacy.guestModeActive
+                },
+                inspectSpeaker = {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        container.apiClient.getCameraSpeakerCodecs(profile, stream.streamName)
+                    }
+                })
             handedOff = true
             return live
         } finally {
@@ -1834,7 +1978,7 @@ class Phase0ViewModel private constructor(
         }
     }
 
-    private suspend fun invalidateHttpLiveScope(profile: ConnectionProfile, currentRequestMatches: () -> Boolean) =
+    private suspend fun invalidateCameraAccess(profile: ConnectionProfile, currentRequestMatches: () -> Boolean) =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
             // A late refresh for an old request must never sign out a newer profile/session.
             if (_state.value.activeProfile == profile && currentRequestMatches()) {
@@ -1843,20 +1987,21 @@ class Phase0ViewModel private constructor(
             }
         }
 
-    fun recoverHttpsPlayback(requestId: String, streamName: String? = null, standardConnection: Boolean = false) {
+    fun recoverHttpsPlayback(requestId: String, streamName: String? = null, standardConnection: Boolean = false, webRtcFailed: Boolean = false) {
         val current = _state.value
         val request = current.playback?.takeIf { it.httpsLiveRequestId == requestId } ?: return
         val snapshot = current.snapshot ?: return
         val camera = snapshot.cameras.firstOrNull { it.name == request.cameraName } ?: return
         val exactStream = streamName ?: request.liveStreamName ?: return
-        if (standardConnection) {
+        if (standardConnection && current.activeProfile?.proxyId == null) {
             val option = camera.streams.firstOrNull {
                 it.streamName == exactStream && it.metadata?.available != false
             } ?: return
             if (camera.name !in snapshot.user.allowedCameras) return
             // Changing connection keeps this stream; ordinary RTSP selection is unchanged.
             playStream(camera.copy(streams = listOf(option)), option)
-        } else playUsingHttps(camera, exactStream)
+        } else playUsingHttps(camera, exactStream, webRtc = request.receiveOnlyWebRtc && !webRtcFailed,
+            detail = if (webRtcFailed) "Low-delay video unavailable • Using the alternate connection" else "Live video")
     }
 
     /** A stale recovery button must not replace a newer session or choose a different source. */
@@ -2216,6 +2361,11 @@ class Phase0ViewModel private constructor(
     }
 
     fun unlockTvAlert(pin: CharArray?) {
+        if (_state.value.privacy.guestModeActive) {
+            pin?.fill('\u0000')
+            cancelTvAlertPrivacyGate()
+            return
+        }
         if (_state.value.privacy.busy) {
             pin?.fill('\u0000')
             return
@@ -2341,7 +2491,7 @@ class Phase0ViewModel private constructor(
             _state.update {
                 it.copy(
                     playback = DocumentationSupport.data.livePlayback(camera).copy(
-                        detail = "${option.label} • Explicit stream selection",
+                        liveStreamName = option.streamName,
                     ),
                     activeCameraName = camera.name,
                     errorMessage = null,
@@ -2371,6 +2521,7 @@ class Phase0ViewModel private constructor(
     }
 
     fun playBirdseye() {
+        if (_state.value.activeProfile?.proxyId != null) return
         if (BuildConfig.DOCUMENTATION_MODE) {
             _state.update {
                 it.copy(
@@ -2734,7 +2885,7 @@ class Phase0ViewModel private constructor(
             state.briefing.summary?.entries.orEmpty().map(BriefingEntry::item))
             .distinctBy(ReviewItem::id)
 
-    fun openCameraGroup(title: String, cameraNames: List<String>) {
+    fun openCameraGroup(title: String, cameraNames: List<String>, savedViewId: String? = null) {
         val current = _state.value
         val snapshot = current.snapshot ?: return
         val selectedNames = cameraNames.distinct()
@@ -2763,6 +2914,9 @@ class Phase0ViewModel private constructor(
                     )
                 } else {
                     val profile = current.activeProfile ?: error("No active Frigate connection")
+                    val alternate = app.opah.tv.playback.selectHttpLiveStream(camera, current.device?.codecs.orEmpty(),
+                        StreamPreference.LOW_BANDWIDTH)?.takeIf { canPlayUsingHttps(camera, it.streamName) }
+                    if (profile.proxyId != null) return@map CameraGroupStream(camera, "", alternateStream = alternate)
                     val selection = streamSelector.select(
                         camera,
                         current.device?.codecs.orEmpty(),
@@ -2772,6 +2926,7 @@ class Phase0ViewModel private constructor(
                         camera = camera,
                         uri = StreamUriFactory.rtsp(profile, selection.option.streamName),
                         videoMimeType = selection.option.metadata?.videoCodec?.mimeType,
+                        alternateStream = alternate,
                     )
                 }
             }
@@ -2785,9 +2940,20 @@ class Phase0ViewModel private constructor(
                     title = title.trim().take(CAMERA_GROUP_VIEW_TITLE_LENGTH).ifEmpty { "Camera group" },
                     streams = streams,
                     decoderWarning = decoderCapacityMayBeInsufficient(streams, current.device),
+                    alternate = current.activeProfile?.proxyId != null,
+                    proxyOnly = current.activeProfile?.proxyId != null,
+                    layout = current.settings.savedCameraViews.firstOrNull { it.id == savedViewId && it.cameraNames == cameraNames }
+                        ?.let { saved -> saved.layoutsByAccount[current.guestAccountKey()] ?: initialSavedLayout(cameraNames) },
                 ),
                 errorMessage = null,
             )
+        }
+    }
+
+    internal fun changeGroupConnection(group: CameraGroupViewUiState) {
+        _state.update { state ->
+            if (state.cameraGroupView !== group || group.proxyOnly || group.streams.none { it.alternateStream != null }) state
+            else state.copy(cameraGroupView = group.copy(alternate = !group.alternate))
         }
     }
 
@@ -3073,6 +3239,7 @@ class Phase0ViewModel private constructor(
         val current = _state.value
         val monitor = current.monitorMode ?: return
         val profile = current.activeProfile ?: return degradeMonitorPromotion()
+        if (profile.proxyId != null) return degradeMonitorPromotion()
         val snapshot = current.snapshot ?: return degradeMonitorPromotion()
         val device = current.device ?: return degradeMonitorPromotion()
         val camera = monitor.cameras.firstOrNull { it.name == cameraId }
@@ -3149,9 +3316,31 @@ class Phase0ViewModel private constructor(
                 secondCameraName = selected[1],
                 thirdCameraName = selected.getOrNull(2),
                 fourthCameraName = selected.getOrNull(3),
+                layoutsByAccount = existing?.layoutsByAccount.orEmpty(),
             )
             settings.copy(savedCameraViews = settings.savedCameraViews.filterNot { it.id == view.id } + view)
         }
+    }
+
+    internal suspend fun saveCameraLayout(original: SavedCameraView, account: String, tiles: Map<String, CameraTileRect>): Boolean {
+        val names = original.cameraNames
+        if (!validSavedLayout(names, tiles) || _state.value.privacy.guestModeActive || _state.value.guestAccountKey() != account) return false
+        val grant = issuePrivacyGrant(PrivacySurface.VIEW, PrivacyTarget.CameraCollection("camera-group", names.toSet())) ?: return false
+        if (!grant.grant.visibleCameraIds.containsAll(names)) return false
+        var saved = false
+        settingsRepository.update { settings ->
+            val existing = settings.savedCameraViews.firstOrNull { it.id == original.id }
+            if (existing?.cameraNames != names || existing.layoutsByAccount[account] != original.layoutsByAccount[account] ||
+                !revalidatePrivacyGrant(grant) || _state.value.privacy.guestModeActive || _state.value.guestAccountKey() != account) {
+                settings
+            } else {
+                saved = true
+                settings.copy(savedCameraViews = settings.savedCameraViews.map { view ->
+                    if (view.id == original.id) view.copy(layoutsByAccount = view.layoutsByAccount + (account to tiles)) else view
+                })
+            }
+        }
+        return saved
     }
 
     fun deleteCameraView(viewId: String) = updateSettings { settings ->
@@ -3691,6 +3880,7 @@ class Phase0ViewModel private constructor(
         }
         val current = _state.value
         val profile = current.activeProfile ?: current.savedProfile ?: return
+        if (profile.proxyId != null) return
         val updated = createProfile(
             rawUrl = profile.apiBaseUrl,
             username = profile.username,
@@ -3845,6 +4035,7 @@ class Phase0ViewModel private constructor(
                             profile = profile,
                             allowedCameras = allowedCameras,
                             query = filters.toSearchQuery(
+                                frigateVersion = current.snapshot?.frigateVersion,
                                 allowedCameras = allowedCameras,
                                 nowSeconds = System.currentTimeMillis() / 1000.0,
                             ),
@@ -3920,6 +4111,7 @@ class Phase0ViewModel private constructor(
                     profile = profile,
                     allowedCameras = allowedCameras,
                     query = filters.toSearchQuery(
+                        frigateVersion = current.snapshot?.frigateVersion,
                         allowedCameras = allowedCameras,
                         nowSeconds = System.currentTimeMillis() / 1000.0,
                     ),
@@ -4132,6 +4324,7 @@ class Phase0ViewModel private constructor(
     }
 
     fun setReviewReviewed(item: ReviewItem, reviewed: Boolean) {
+        if (_state.value.privacy.guestModeActive) return
         if (item.hasBeenReviewed == reviewed || _state.value.review.hasPendingWrite()) return
         if (BuildConfig.DOCUMENTATION_MODE) {
             publishReviewStatus(item.id, reviewed)
@@ -4190,6 +4383,7 @@ class Phase0ViewModel private constructor(
     }
 
     fun markAllShownActivityReviewed() {
+        if (_state.value.privacy.guestModeActive) return
         val current = _state.value
         val items = current.projectForPrivacy().review.unreviewedShownActivity()
         if (items.isEmpty() || current.review.hasPendingWrite()) return
@@ -4243,6 +4437,7 @@ class Phase0ViewModel private constructor(
     }
 
     fun saveReviewClip(item: ReviewItem) {
+        if (_state.value.privacy.guestModeActive) return
         val current = _state.value
         if (!current.review.canSaveClip(item)) return
         if (BuildConfig.DOCUMENTATION_MODE) {
@@ -4316,6 +4511,7 @@ class Phase0ViewModel private constructor(
     }
 
     fun saveReviewAllAngles(item: ReviewItem, cameraNames: Set<String>) {
+        if (_state.value.privacy.guestModeActive) return
         val current = _state.value
         val snapshot = current.snapshot ?: return
         if (
@@ -4466,10 +4662,14 @@ class Phase0ViewModel private constructor(
     fun loadExports(force: Boolean = false) {
         val current = _state.value
         if (BuildConfig.DOCUMENTATION_MODE) return
-        val profile = current.activeProfile ?: return
-        val snapshot = current.snapshot ?: return
+        val scope = exportLoadScope(current) ?: return
+        val profile = scope.profile
+        val sameScope = exportsLoadScope == scope
+        if (sameScope && (current.exports.loading || (!force && current.exports.loadedOnce))) return
+        exportsLoadJob?.cancel()
+        exportsLoadScope = scope
+        fun stillCurrent() = exportsLoadScope === scope && exportLoadScope(_state.value) == scope
         val allowed = visibleCameraNames(PrivacySurface.CLIP)
-        if (current.exports.loading || (!force && current.exports.loadedOnce)) return
         if (allowed.isEmpty()) {
             _state.update {
                 it.copy(
@@ -4486,17 +4686,16 @@ class Phase0ViewModel private constructor(
             }
             return
         }
-        exportsLoadJob?.cancel()
         exportsLoadJob = viewModelScope.launch {
             _state.update { it.copy(exports = it.exports.copy(loading = true, errorMessage = null)) }
             runCatching {
                 val items = repository.loadExports(profile, allowed)
-                val incidents = if (snapshot.capabilities.supports(FrigateFeature.EXPORT_CASES)) {
+                val incidents = if (scope.supportsIncidents) {
                     runCatching {
                         operationsRepository.loadIncidents(
                             profile,
-                            snapshot.user,
-                            snapshot.frigateVersion,
+                            scope.user,
+                            scope.version,
                             current.exports.explicitlyCreatedEmptyIncidentIds,
                         )
                     }
@@ -4506,6 +4705,7 @@ class Phase0ViewModel private constructor(
                 Triple(items, incidents.getOrDefault(emptyList()), incidents.exceptionOrNull())
             }
                 .onSuccess { items ->
+                    if (!stillCurrent()) return@onSuccess
                     _state.update {
                         it.copy(
                             exports = it.exports.copy(
@@ -4521,6 +4721,7 @@ class Phase0ViewModel private constructor(
                     }
                 }
                 .onFailure { error ->
+                    if (!stillCurrent() || error is CancellationException) return@onFailure
                     if (error is AuthenticationExpiredException) {
                         handleConnectedFailure(error)
                     } else {
@@ -5049,89 +5250,439 @@ class Phase0ViewModel private constructor(
         }
     }
 
-    suspend fun prepareClipShare(export: RecordingExport): Result<File> {
-        val current = _state.value
-        val profile = current.activeProfile
-            ?: return Result.failure(IllegalStateException("No active Frigate connection"))
-        if (export.inProgress || export.camera !in current.snapshot?.user?.allowedCameras.orEmpty()) {
-            return Result.failure(IllegalArgumentException("This clip is not ready to share"))
+    internal suspend fun openMediaMaintenance(): MediaMaintenance {
+        val access = serverAdminAccess(FrigateFeature.MEDIA_MAINTENANCE)
+        return MediaMaintenance(container.apiClient, access.profile, profileRepository, access.account, access.check, access.confirmAccount)
+    }
+
+    internal suspend fun openLocalAccounts(): LocalAccounts = LocalAccounts(container.apiClient, serverAdminAccess(FrigateFeature.LOCAL_ACCOUNTS))
+
+    internal fun offersFaceLibrary() = offersTrainingLibrary(FrigateFeature.FACE_LIBRARY)
+
+    internal fun offersTrainingLibrary(feature: FrigateFeature): Boolean {
+        val state = _state.value
+        return state.activeProfile?.withoutSignIn == false &&
+            state.snapshot?.capabilities?.supports(feature) == true &&
+            !state.privacy.loading && state.privacy.available && !state.privacy.pinRecordCorrupt &&
+            !state.privacy.guestModeActive && state.privacy.ownerRecognitionDisclosure == RecognitionDisclosure.SHOW_ALL &&
+            visibleCameraNames(PrivacySurface.SEARCH).containsAll(state.privacy.privateCameraIds) &&
+            issueCompleteCameraCollectionGrant(PrivacySurface.SEARCH, "training-library") != null
+    }
+
+    private suspend fun trainingLibraryAccess(feature: FrigateFeature): ServerAdminAccess {
+        check(offersTrainingLibrary(feature))
+        val access = serverAdminAccess(feature)
+        val cameras = requireNotNull(_state.value.snapshot).user.allowedCameras.map { camera ->
+            checkNotNull(issuePrivacyGrant(PrivacySurface.SEARCH, PrivacyTarget.Camera(camera, containsRecognition = true)))
+                .also { check(it.grant.recognitionDisclosure == RecognitionDisclosure.SHOW_ALL) }
         }
-        val privacyGrant = issuePrivacyGrant(
+        fun checkLibrary(destructive: Boolean) {
+            check(offersTrainingLibrary(feature) && cameras.all(::revalidatePrivacyGrant))
+            access.check(destructive)
+        }
+        return access.copy(
+            check = ::checkLibrary,
+            confirmAccount = { checkLibrary(false); access.confirmAccount(); checkLibrary(false) },
+        )
+    }
+
+    internal suspend fun openFaceLibrary() = app.opah.tv.data.FaceLibrary(container.apiClient, trainingLibraryAccess(FrigateFeature.FACE_LIBRARY))
+
+    internal suspend fun openClassifierTraining(): app.opah.tv.data.ClassifierTraining {
+        val access = trainingLibraryAccess(FrigateFeature.CLASSIFIER_TRAINING)
+        fun key(model: String) = app.opah.tv.data.configurationDigest(access.account + "\u0000" + model)
+        return app.opah.tv.data.ClassifierTraining(container.apiClient, access, requireNotNull(_state.value.snapshot).user.allowedCameras,
+            receipt = { profileRepository.classifierRequest(access.profile, key(it)) },
+            changeReceipt = { model, old, next ->
+                profileRepository.changeClassifierRequest(access.profile, key(model), old, next) { access.check(false) }
+            }, pixelDigest = { app.opah.tv.data.classificationPixelDigest(it) })
+    }
+
+    private fun canAdministerCameraId(camera: String): Boolean {
+        val state = _state.value
+        return camera !in state.privacy.privateCameraIds || camera in visibleCameraNames(PrivacySurface.HOME) ||
+            (camera !in state.snapshot?.user?.allowedCameras.orEmpty() && PinScope.PRIVATE_CAMERAS in state.privacy.unlockedScopes)
+    }
+
+    internal suspend fun openCameraRemoval(): app.opah.tv.data.CameraRemoval {
+        val access = serverAdminAccess(FrigateFeature.SERVER_CONFIGURATION)
+        val owner = requireNotNull(_state.value.snapshot).user
+        return app.opah.tv.data.CameraRemoval(container.apiClient, access, owner, ::canAdministerCameraId,
+            receipt = { profileRepository.cameraRemovalRequest(access.profile, access.account) },
+            change = { old, next ->
+                profileRepository.changeCameraRemovalRequest(access.profile, access.account, old, next) { access.check(false) }
+            }, refresh = { user ->
+                access.check(false)
+                val updated = repository.discoverEssential(access.profile, user)
+                access.check(false)
+                check(updated.snapshot.user == user)
+                publishConnected(access.profile, updated)
+                enforceCurrentPrivacyState()
+                startEnrichment(access.profile, updated)
+            })
+    }
+
+    internal suspend fun openCameraEnrollment(): app.opah.tv.data.CameraEnrollment {
+        val access = serverAdminAccess(FrigateFeature.SERVER_CONFIGURATION)
+        return app.opah.tv.data.CameraEnrollment(container.apiClient, access, requireNotNull(_state.value.snapshot).user.allowedCameras,
+            locallyAvailable = ::canAdministerCameraId,
+            receipt = { profileRepository.enrollmentRequest(access.profile, access.account) },
+            change = { previous, next ->
+                profileRepository.changeEnrollmentRequest(access.profile, access.account, previous, next) { access.check(false) }
+            })
+    }
+
+    internal suspend fun openCameraInputs(): app.opah.tv.data.CameraInputs {
+        val access = serverAdminAccess(FrigateFeature.SERVER_CONFIGURATION)
+        return app.opah.tv.data.CameraInputs(container.apiClient, access, requireNotNull(_state.value.snapshot).user.allowedCameras)
+    }
+
+    internal suspend fun openServerDetectors(): app.opah.tv.data.ServerDetectors {
+        val access = serverAdminAccess(FrigateFeature.SERVER_CONFIGURATION)
+        return app.opah.tv.data.ServerDetectors(container.apiClient, access, requireNotNull(_state.value.snapshot).user.allowedCameras)
+    }
+
+    internal suspend fun openCameraRoles(): app.opah.tv.data.CameraRoles {
+        val access = serverAdminAccess(FrigateFeature.SERVER_CONFIGURATION)
+        check(_state.value.snapshot?.capabilities?.supports(FrigateFeature.LOCAL_ACCOUNTS) == true)
+        return app.opah.tv.data.CameraRoles(container.apiClient,access,requireNotNull(_state.value.snapshot).user.allowedCameras)
+    }
+
+    internal suspend fun openModeDefinitions(): app.opah.tv.data.ModeDefinitions {
+        val access = serverAdminAccess(FrigateFeature.SERVER_CONFIGURATION)
+        check(_state.value.snapshot?.capabilities?.supports(FrigateFeature.PROFILE_MODES) == true)
+        return app.opah.tv.data.ModeDefinitions(container.apiClient,access,requireNotNull(_state.value.snapshot).user.allowedCameras)
+    }
+
+    internal suspend fun openCameraMasks(): app.opah.tv.data.CameraMasks {
+        val access = serverAdminAccess(FrigateFeature.SERVER_CONFIGURATION)
+        return app.opah.tv.data.CameraMasks(container.apiClient, access, requireNotNull(_state.value.snapshot).user.allowedCameras)
+    }
+
+    internal suspend fun openCameraZones(): app.opah.tv.data.CameraZones {
+        val access = serverAdminAccess(FrigateFeature.SERVER_CONFIGURATION)
+        return app.opah.tv.data.CameraZones(container.apiClient,access,requireNotNull(_state.value.snapshot).user.allowedCameras)
+    }
+
+    internal suspend fun openServerConfiguration(): app.opah.tv.data.ServerConfiguration {
+        val access = serverAdminAccess(FrigateFeature.SERVER_CONFIGURATION)
+        return app.opah.tv.data.ServerConfiguration(container.apiClient, access, requireNotNull(_state.value.snapshot).user.allowedCameras)
+    }
+
+    internal suspend fun openManagedRenditions(): app.opah.tv.data.ManagedRenditions {
+        val access = serverAdminAccess(FrigateFeature.SERVER_CONFIGURATION)
+        fun key(camera: String) = access.account + "/" + camera
+        return app.opah.tv.data.ManagedRenditions(container.apiClient, access, requireNotNull(_state.value.snapshot).user.allowedCameras,
+            loadClaim = { profileRepository.renditionClaim(access.profile, key(it)) },
+            saveClaim = { camera, old, next -> profileRepository.changeRenditionClaim(access.profile,key(camera),old,next) { access.check(false) } },
+            writes = profileRepository.renditionLock)
+    }
+
+    internal suspend fun playManagedRendition(camera: String, alias: String, stillHere: () -> Boolean): Boolean {
+        val start = _state.value
+        val profile = start.activeProfile ?: return false
+        val grant = issuePrivacyGrant(PrivacySurface.LIVE_PLAYBACK, PrivacyTarget.Camera(camera)) ?: return false
+        if (alias != app.opah.tv.data.ManagedRenditions.alias(camera) || !stillHere()) return false
+        fun hasStream(state: Phase0UiState) = state.snapshot?.cameras?.singleOrNull { it.name == camera }
+            ?.streams?.any { it.streamName == alias } == true
+        if (!hasStream(start)) {
+            refresh()
+            kotlinx.coroutines.withTimeoutOrNull(15_000) {
+                state.first { it.activeProfile != profile || hasStream(it) || (!it.loading && it.errorMessage != null) }
+            }
+        }
+        val now = _state.value
+        if (!stillHere() || !revalidatePrivacyGrant(grant) || now.activeProfile != profile ||
+            now.snapshot?.user != start.snapshot?.user) return false
+        val source = now.snapshot?.cameras?.singleOrNull { it.name == camera } ?: return false
+        val option = source.streams.singleOrNull { it.streamName == alias } ?: return false
+        if (canPlayUsingHttps(source,alias)) playUsingHttps(source,alias)
+        else if (profile.proxyId == null) playStream(source,option) else return false
+        return true
+    }
+
+    internal fun offersFullChat(): Boolean {
+        val state = _state.value
+        val privacy = state.privacy
+        val toolScopes = setOf(PinScope.SETTINGS, PinScope.ADMINISTRATIVE_ACTIONS, PinScope.DESTRUCTIVE_ACTIONS,
+            PinScope.CLIPS_AND_INCIDENTS, PinScope.ACTIVITY_HISTORY_SEARCH)
+        return !privacy.loading && privacy.available && !privacy.pinRecordCorrupt && !privacy.guestModeActive &&
+            privacy.privateCameraIds.isEmpty() && privacy.ownerRecognitionDisclosure == RecognitionDisclosure.SHOW_ALL &&
+            privacy.protectedScopes.none { it in toolScopes } && state.activeProfile?.withoutSignIn == false &&
+            state.snapshot?.capabilities?.supports(FrigateFeature.CHAT) == true
+    }
+
+    internal fun localActivitySearchCameras(): Set<String> = visibleCameraNames(PrivacySurface.ACTIVITY)
+
+    internal suspend fun openFrigateChat(): app.opah.tv.data.FrigateChat {
+        check(offersFullChat())
+        val access = serverAdminAccess(FrigateFeature.CHAT)
+        val authorized = requireNotNull(_state.value.snapshot).user.allowedCameras
+        val grants = authorized.flatMap { camera ->
+            listOf(PrivacySurface.HISTORY, PrivacySurface.LIVE_PLAYBACK, PrivacySurface.SEARCH).map { surface ->
+                checkNotNull(issuePrivacyGrant(surface, PrivacyTarget.Camera(camera, containsRecognition = true)))
+                    .also { check(it.grant.recognitionDisclosure == RecognitionDisclosure.SHOW_ALL) }
+            }
+        }
+        fun checkChat() {
+            check(offersFullChat() && grants.all(::revalidatePrivacyGrant))
+            access.check(false)
+        }
+        val scoped = access.copy(check = { checkChat() }, confirmAccount = { checkChat(); access.confirmAccount(); checkChat() })
+        return app.opah.tv.data.FrigateChat(container.apiClient, scoped, authorized,
+            approved = { key -> profileRepository.chatConsent(access.profile, access.account) == key },
+            optIn = { key -> profileRepository.setChatConsent(access.profile, access.account, key, ::checkChat) })
+    }
+
+    internal suspend fun openVisualWatch(): app.opah.tv.data.VisualWatch {
+        val access = serverAdminAccess(FrigateFeature.VISUAL_WATCH)
+        val state = _state.value
+        val authorized = requireNotNull(state.snapshot).user.allowedCameras
+        val grants = authorized.map { camera ->
+            checkNotNull(issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(camera, containsRecognition = true)))
+                .also { check(it.grant.recognitionDisclosure == RecognitionDisclosure.SHOW_ALL) }
+        }
+        fun checkWatch() = check(grants.all(::revalidatePrivacyGrant))
+        val scoped = access.copy(check = { destructive -> access.check(destructive); checkWatch() },
+            confirmAccount = { checkWatch(); access.confirmAccount(); checkWatch() })
+        return app.opah.tv.data.VisualWatch(container.apiClient, scoped, authorized)
+    }
+
+    internal suspend fun openDebugReplay(source: app.opah.tv.data.ReplaySource): app.opah.tv.data.DebugReplay {
+        val access = serverAdminAccess(FrigateFeature.DEBUG_REPLAY)
+        fun allowed(camera: String): Boolean {
+            val disclosure = issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(camera, containsRecognition = true))
+            return disclosure?.grant?.recognitionDisclosure == RecognitionDisclosure.SHOW_ALL &&
+                camera in visibleCameraNames(PrivacySurface.CLIP)
+        }
+        check(allowed(source.camera))
+        return app.opah.tv.data.DebugReplay(container.apiClient, access, ::allowed)
+    }
+
+    internal fun triggerCameras(): List<Camera> {
+        val state = _state.value
+        if (state.privacy.guestModeActive || state.activeProfile?.withoutSignIn != false ||
+            state.privacy.ownerRecognitionDisclosure != RecognitionDisclosure.SHOW_ALL ||
+            state.snapshot?.capabilities?.supports(FrigateFeature.SEMANTIC_TRIGGERS) != true) return emptyList()
+        return state.snapshot.cameras.filter { camera ->
+            app.opah.tv.data.editableConfigCamera(camera.name) &&
+                issuePrivacyGrant(PrivacySurface.SEARCH, PrivacyTarget.Camera(camera.name, containsRecognition = true))
+                    ?.grant?.recognitionDisclosure == RecognitionDisclosure.SHOW_ALL
+        }
+    }
+
+    internal suspend fun openSemanticTriggers(camera: String): app.opah.tv.data.SemanticTriggers {
+        check(triggerCameras().any { it.name == camera })
+        val access = serverAdminAccess(FrigateFeature.SEMANTIC_TRIGGERS, camera)
+        return app.opah.tv.data.SemanticTriggers(container.apiClient, access, camera,profileRepository.triggerLock) {
+            profileRepository.pendingTriggerMatch(access.profile,access.account + "/" + camera)?.id
+        }
+    }
+
+    internal suspend fun openTriggerAuthoring(camera: String): app.opah.tv.data.TriggerAuthoring {
+        check(triggerCameras().any { it.name == camera })
+        val access = serverAdminAccess(FrigateFeature.SEMANTIC_TRIGGERS, camera)
+        val key = access.account + "/" + camera
+        return app.opah.tv.data.TriggerAuthoring(container.apiClient, access, camera, profileRepository.triggerLock,
+            { profileRepository.pendingTrigger(access.profile, key) },
+            { old, next -> profileRepository.changePendingTrigger(access.profile, key, old, next) { access.check(false) } })
+    }
+
+    internal suspend fun openTriggerMatching(camera: String): app.opah.tv.data.TriggerMatching {
+        check(triggerCameras().any { it.name == camera })
+        val access = serverAdminAccess(FrigateFeature.SEMANTIC_TRIGGERS, camera)
+        val key = access.account + "/" + camera
+        return app.opah.tv.data.TriggerMatching(container.apiClient,access,camera,profileRepository.triggerLock,
+            { profileRepository.pendingTriggerMatch(access.profile,key) },
+            { old,next -> profileRepository.changeTriggerMatch(access.profile,key,old,next) { access.check(false) } })
+    }
+
+    internal suspend fun openTriggerRemovals(camera: String): app.opah.tv.data.TriggerRemovals {
+        check(triggerCameras().any { it.name == camera })
+        val access = serverAdminAccess(FrigateFeature.SEMANTIC_TRIGGERS, camera)
+        val key = access.account + "/" + camera
+        return app.opah.tv.data.TriggerRemovals(container.apiClient, access, camera, profileRepository.triggerLock,
+            { profileRepository.pendingTriggerRemoval(access.profile, key) },
+            { old, next -> profileRepository.changeTriggerRemoval(access.profile, key, old, next) { access.check(false) } },
+            { profileRepository.pendingTriggerMatch(access.profile,key) })
+    }
+
+    private suspend fun serverAdminAccess(feature: FrigateFeature, selectedCamera: String? = null): ServerAdminAccess {
+        val start = _state.value
+        val generation = connectionRequestGeneration
+        val discovery = requireNotNull(start.snapshot)
+        val profile = requireNotNull(start.activeProfile)
+        check(!profile.withoutSignIn && discovery.capabilities.supports(feature))
+        val admin = checkNotNull(issuePrivacyGrant(PrivacySurface.ACTION, PrivacyTarget.LocalAction(
+            app.opah.tv.privacy.PrivacyLocalAction.ADMINISTRATIVE_CHANGE)))
+        val cameras = if (selectedCamera == null) {
+            checkNotNull(issueCompleteCameraCollectionGrant(PrivacySurface.HOME, "server-administration"))
+        } else {
+            checkNotNull(issuePrivacyGrant(PrivacySurface.SEARCH,PrivacyTarget.Camera(selectedCamera,containsRecognition = true)))
+                .also { check(it.grant.recognitionDisclosure == RecognitionDisclosure.SHOW_ALL) }
+        }
+        fun checkAccess(cleanup: Boolean) {
+            val state = _state.value
+            check(!state.privacy.guestModeActive && state.activeProfile == profile &&
+                state.snapshot?.user == discovery.user && revalidatePrivacyGrant(admin) && revalidatePrivacyGrant(cameras))
+            if (selectedCamera != null) check(state.privacy.ownerRecognitionDisclosure == RecognitionDisclosure.SHOW_ALL)
+            if (cleanup) checkNotNull(issuePrivacyGrant(PrivacySurface.ACTION, PrivacyTarget.LocalAction(
+                app.opah.tv.privacy.PrivacyLocalAction.DESTRUCTIVE_OPERATION)))
+        }
+        suspend fun confirmAccount() {
+            checkAccess(false)
+            fun sameSession() = connectionRequestGeneration == generation && _state.value.snapshot?.user == discovery.user
+            val user = try {
+                container.apiClient.refreshSession(profile)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (error is AuthenticationExpiredException || error.toOpahFailure().httpStatus in setOf(401, 403)) {
+                    invalidateCameraAccess(profile, ::sameSession)
+                }
+                throw error
+            }
+            if (user.username != discovery.user.username || !user.role.equals("admin", ignoreCase = true) ||
+                !user.allowedCameras.containsAll(discovery.user.allowedCameras)) {
+                invalidateCameraAccess(profile, ::sameSession)
+                throw AuthenticationExpiredException()
+            }
+            check(user == discovery.user) { "The camera list changed • Refresh Frigate before continuing" }
+            checkAccess(false)
+        }
+        confirmAccount()
+        return ServerAdminAccess(profile, discovery.user.username, requireNotNull(start.guestAccountKey()), ::checkAccess, ::confirmAccount)
+    }
+
+    private val archiveTransfer = java.util.concurrent.atomic.AtomicReference<Job?>()
+    internal var pendingIncidentArchive: IncidentArchive? = null
+        private set
+
+    internal fun selectIncidentArchive(id: String, clips: List<RecordingExport>): IncidentArchive? {
+        val current = _state.value
+        val account = current.guestAccountKey() ?: return null
+        val incident = current.exports.incidents.firstOrNull { it.id == id } ?: return null
+        if (pendingIncidentArchive != null || current.privacy.guestModeActive || current.exports.operationBusy ||
+            current.snapshot?.capabilities?.supports(FrigateFeature.EXPORT_CASES) != true || clips.isEmpty()) return null
+        val permitted = visibleCameraNames(PrivacySurface.CLIP)
+        val ready = current.exports.items.filter { it.incidentId == id && !it.inProgress && it.camera in permitted }
+        if (ready.toSet() != clips.toSet()) return null
+        return IncidentArchive(id, account, incident.name, clips.toList()).also { pendingIncidentArchive = it }
+    }
+
+    internal fun takeIncidentArchive(): IncidentArchive? =
+        pendingIncidentArchive.also { pendingIncidentArchive = null }
+
+    internal fun cancelIncidentArchive() { archiveTransfer.get()?.cancel() }
+
+    internal suspend fun saveIncidentArchive(selection: IncidentArchive, open: () -> java.io.OutputStream): Unit = kotlinx.coroutines.coroutineScope {
+        val current = _state.value
+        val profile = requireNotNull(current.activeProfile)
+        val username = requireNotNull(current.snapshot).user.username
+        check(current.guestAccountKey() == selection.account) { "The Frigate account changed" }
+        fun stillHere() = _state.value.activeProfile == profile && !_state.value.privacy.guestModeActive &&
+            _state.value.snapshot?.user?.username == username
+        val cameras = selection.clips.mapTo(linkedSetOf(), RecordingExport::camera)
+        val caseGrant = checkNotNull(issuePrivacyGrant(PrivacySurface.INCIDENT, PrivacyTarget.ClipOrIncident(
+            selection.id, cameras.first(), cameras - cameras.first(),
+        ))) { "Access to this incident changed" }
+        val grants = selection.clips.associate { clip -> clip.id to
+            checkNotNull(issuePrivacyGrant(PrivacySurface.CLIP, PrivacyTarget.ClipOrIncident(clip.id, clip.camera))) { "Clip access changed" }
+        }
+        fun checkAccess() {
+            check(stillHere() && revalidatePrivacyGrant(caseGrant) && grants.values.all(::revalidatePrivacyGrant)) { "Access to this incident changed" }
+        }
+        suspend fun verifyMembership() {
+            checkAccess()
+            val user = container.apiClient.refreshSession(profile)
+            check(user.username == username) { "The Frigate account changed" }
+            val allowed = visibleCameraNames(PrivacySurface.CLIP).intersect(user.allowedCameras)
+            val members = repository.loadExports(profile, allowed).filter { it.incidentId == selection.id && !it.inProgress }
+            check(members.toSet() == selection.clips.toSet()) { "The recordings changed. Reopen the incident to review them" }
+            checkAccess()
+        }
+        val transfer = checkNotNull(coroutineContext[Job])
+        check(!current.exports.operationBusy && archiveTransfer.compareAndSet(null, transfer)) { "Another recording operation is in progress" }
+        try {
+            _state.update { it.copy(exports = it.exports.copy(savingArchive = true, operationBusy = true, operationMessage = "Saving incident ZIP")) }
+            verifyMembership()
+            withContext(Dispatchers.IO) {
+                val client = container.proxyConnections.client(profile).newBuilder()
+                    .apply { if (profile.withoutSignIn && profile.proxyId == null) cookieJar(okhttp3.CookieJar.NO_COOKIES) }
+                    .followRedirects(false).followSslRedirects(false).build()
+                open().use { stream ->
+                    writeIncidentArchive(selection.clips, stream, writeClip = { clip, output ->
+                        checkAccess()
+                        val url = checkNotNull(repository.exportPlaybackUrl(profile, clip)) { "This recording is unavailable" }
+                        copyRecording(client, url, output) {
+                            stillHere() && revalidatePrivacyGrant(grants.getValue(clip.id))
+                        }
+                    }, recheck = ::verifyMembership)
+                }
+            }
+        } finally {
+            _state.update {
+                if (it.exports.savingArchive) it.copy(exports = it.exports.copy(savingArchive = false, operationBusy = false, operationMessage = null))
+                else it
+            }
+            archiveTransfer.compareAndSet(transfer, null)
+        }
+    }
+
+    internal suspend fun shareRecording(export: RecordingExport, openChooser: (File) -> Boolean) {
+        val current = _state.value
+        val profile = current.activeProfile ?: return
+        val username = current.snapshot?.user?.username ?: return
+        if (current.exports.operationBusy || export.inProgress || export !in current.exports.items) return
+        val grant = issuePrivacyGrant(
             PrivacySurface.CLIP,
             PrivacyTarget.ClipOrIncident(export.id, export.camera),
-        ) ?: return Result.failure(IllegalArgumentException("This clip is not ready to share"))
-        val url = repository.exportPlaybackUrl(profile, export)
-            ?: return Result.failure(IllegalArgumentException("This clip is not ready to share"))
-        _state.update {
-            it.copy(
-                exports = it.exports.copy(
-                    operationBusy = true,
-                    operationMessage = "Preparing clip to share",
-                    errorMessage = null,
-                ),
-            )
+        ) ?: return
+        val url = repository.exportPlaybackUrl(profile, export) ?: return
+        val generation = connectionRequestGeneration
+        fun sameAccount() = connectionRequestGeneration == generation &&
+            _state.value.activeProfile == profile && _state.value.snapshot?.user?.username == username
+        fun allowed() = sameAccount() && revalidatePrivacyGrant(grant)
+        suspend fun confirmExport(): Boolean {
+            if (!allowed()) return false
+            val user = container.apiClient.refreshSession(profile)
+            if (user.username != username || export.camera !in user.allowedCameras) {
+                invalidateCameraAccess(profile, ::sameAccount)
+                return false
+            }
+            if (!allowed()) return false
+            val clips = repository.loadExports(profile, setOf(export.camera))
+            return export in clips && allowed()
         }
-        return runCatching {
-            withContext(Dispatchers.IO) {
-                val application = getApplication<Application>()
-                val directory = File(application.cacheDir, "shared-clips").apply { mkdirs() }.canonicalFile
-                check(directory.parentFile == application.cacheDir.canonicalFile)
-                val safeId = export.id.filter(Char::isLetterOrDigit).take(40).ifBlank { "clip" }
-                val target = File(directory, "opah-$safeId.mp4").canonicalFile
-                val partial = File(directory, ".opah-$safeId-${System.nanoTime()}.part").canonicalFile
-                check(target.parentFile == directory)
-                check(partial.parentFile == directory)
-                try {
-                    container.httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
-                        if (response.code == 401) throw AuthenticationExpiredException()
-                        check(response.isSuccessful) { "Frigate could not download this clip" }
-                        val declaredLength = response.body.contentLength()
-                        check(declaredLength == -1L || declaredLength <= MAX_SHARED_CLIP_BYTES) {
-                            "This clip is too large to share from the TV"
-                        }
-                        response.body.byteStream().use { input ->
-                            FileOutputStream(partial, false).use { output ->
-                                val buffer = ByteArray(64 * 1_024)
-                                var total = 0L
-                                while (true) {
-                                    val count = input.read(buffer)
-                                    if (count < 0) break
-                                    total += count
-                                    check(total <= MAX_SHARED_CLIP_BYTES) {
-                                        "This clip is too large to share from the TV"
-                                    }
-                                    output.write(buffer, 0, count)
-                                }
-                            }
-                        }
-                    }
-                    check(!target.exists() || target.delete()) { "The previous shared copy could not be replaced" }
-                    check(partial.renameTo(target)) { "The downloaded clip could not be prepared for sharing" }
-                    if (!revalidatePrivacyGrant(privacyGrant)) {
-                        target.delete()
-                        error("This clip is no longer available")
-                    }
-                    target
-                } finally {
-                    partial.delete()
+        val preparing = "Preparing clip to share"
+        _state.update {
+            it.copy(exports = it.exports.copy(operationBusy = true, operationMessage = preparing, errorMessage = null))
+        }
+        try {
+            val client = container.proxyConnections.client(profile).let {
+                if (profile.withoutSignIn && profile.proxyId == null) {
+                    it.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+                } else it
+            }
+            shareRecordingFile(getApplication<Application>().cacheDir, download = { output ->
+                copyRecording(client, url, output, MAX_SHARED_CLIP_BYTES, ::allowed)
+            }, allowed = ::confirmExport, openChooser = openChooser)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (sameAccount()) {
+                if (error is AuthenticationExpiredException) handleConnectedFailure(error)
+                else {
+                    val message = (error as? IllegalStateException)?.message ?: "This clip could not be shared from the TV"
+                    _state.update { it.copy(exports = it.exports.copy(errorMessage = message)) }
                 }
             }
-        }.onFailure { error ->
-            if (error is AuthenticationExpiredException) {
-                handleConnectedFailure(error)
-            } else {
-                logger.warning("Preparing an authenticated clip share failed", error)
-                _state.update {
-                    it.copy(
-                        exports = it.exports.copy(
-                            errorMessage = error.message ?: "This clip could not be shared from the TV",
-                        ),
-                    )
-                }
-            }
-        }.also {
-            _state.update { state ->
-                state.copy(exports = state.exports.copy(operationBusy = false, operationMessage = null))
+        } finally {
+            _state.update {
+                if (connectionRequestGeneration == generation && it.activeProfile == profile &&
+                    it.snapshot?.user?.username == username && it.exports.operationMessage == preparing) {
+                    it.copy(exports = it.exports.copy(operationBusy = false, operationMessage = null))
+                } else it
             }
         }
     }
@@ -5157,16 +5708,38 @@ class Phase0ViewModel private constructor(
         }
     }
 
+    internal fun setMotionPolygon(camera: String, points: List<MotionSearchPoint>) {
+        val current = _state.value
+        val selected = current.motionReview.cameraName ?: motionCameras().firstOrNull()?.name
+        if (current.motionReview.searching || selected != camera || !validMotionPolygon(points) ||
+            issuePrivacyGrant(PrivacySurface.SEARCH, PrivacyTarget.Camera(camera)) == null) return
+        motionSearchRequestId += 1
+        _state.update { it.copy(motionReview = it.motionReview.withMotionSearchSelection(cameraName = camera)
+            .copy(customRegion = points.toList())) }
+    }
+
+    internal fun setMotionScanOptions(camera: String, options: MotionScanOptions) {
+        val current = _state.value
+        if (current.motionReview.searching || camera != (current.motionReview.cameraName ?: motionCameras().firstOrNull()?.name) ||
+            issuePrivacyGrant(PrivacySurface.SEARCH, PrivacyTarget.Camera(camera)) == null) return
+        _state.update { state ->
+            val motion = state.motionReview
+            state.copy(motionReview = motion.withMotionSearchSelection(cameraName = camera)
+                .copy(customRegion = motion.customRegion, scanOptions = options))
+        }
+    }
+
     fun startMotionSearch(cameraName: String? = null, centerTimeSeconds: Double? = null) {
         val current = _state.value
         val snapshot = current.snapshot ?: return
         if (!snapshot.capabilities.supports(FrigateFeature.MOTION_SEARCH) || current.motionReview.searching) return
         val selectedCamera = cameraName
             ?: current.motionReview.cameraName?.takeIf { name -> snapshot.cameras.any { it.name == name } }
-            ?: snapshot.cameras.firstOrNull()?.name
+            ?: motionCameras().firstOrNull()?.name
             ?: return
-        val end = (centerTimeSeconds?.plus(MOTION_SEARCH_CONTEXT_SECONDS) ?: System.currentTimeMillis() / 1_000.0)
-        val start = (centerTimeSeconds?.minus(MOTION_SEARCH_CONTEXT_SECONDS) ?: end - MOTION_SEARCH_WINDOW_SECONDS)
+        val options = current.motionReview.scanOptions
+        val end = centerTimeSeconds?.plus(MOTION_SEARCH_CONTEXT_SECONDS) ?: options.end?.toDouble() ?: System.currentTimeMillis() / 1_000.0
+        val start = centerTimeSeconds?.minus(MOTION_SEARCH_CONTEXT_SECONDS) ?: options.start?.toDouble() ?: end - MOTION_SEARCH_WINDOW_SECONDS
         if (BuildConfig.DOCUMENTATION_MODE) {
             _state.update {
                 it.copy(
@@ -5186,92 +5759,85 @@ class Phase0ViewModel private constructor(
             camera = selectedCamera,
             startTime = start,
             endTime = end,
-            polygon = motionSearchPolygon(current.motionReview.regionIndex),
+            polygon = current.motionReview.customRegion?.takeIf { selectedCamera == current.motionReview.cameraName }
+                ?: motionSearchPolygon(current.motionReview.regionIndex),
+            threshold = options.threshold,
+            minimumAreaPercent = options.minAreaTenths / 10.0,
+            parallel = options.parallel,
         )
+        val previous = current.motionReview
+        val resume = previous.jobId?.takeIf {
+            previous.jobState == MotionSearchJobState.UNKNOWN && previous.cameraName == selectedCamera &&
+                cameraName == null && centerTimeSeconds == null
+        }
+        observeMotionSearch(profile, snapshot, selectedCamera, privacyGrant, request, resume)
+    }
+
+    private fun observeMotionSearch(
+        profile: ConnectionProfile,
+        snapshot: DiscoverySnapshot,
+        camera: String,
+        grant: BoundPrivacyGrant,
+        request: MotionSearchRequest? = null,
+        existingJob: String? = null,
+        cancel: Boolean = false,
+    ) {
         motionSearchJob?.cancel()
         val requestId = ++motionSearchRequestId
-        _state.update {
-            it.copy(motionReview = it.motionReview.beginMotionSearch(selectedCamera))
+        fun update(transform: (MotionReviewUiState) -> MotionReviewUiState) {
+            _state.update { state ->
+                if (requestId == motionSearchRequestId) state.copy(motionReview = transform(state.motionReview)) else state
+            }
+        }
+        update { motion ->
+            if (existingJob == null) motion.beginMotionSearch(camera)
+            else motion.copy(searching = true, cancelling = cancel, errorMessage = null)
         }
         motionSearchJob = viewModelScope.launch {
             try {
-                check(revalidatePrivacyGrant(privacyGrant)) { "This camera is no longer available" }
-                val jobId = operationsRepository.startMotionSearch(
-                    profile,
-                    snapshot.user,
-                    snapshot.frigateVersion,
-                    request,
+                check(revalidatePrivacyGrant(grant)) { "This camera is no longer available" }
+                val jobId = existingJob ?: operationsRepository.startMotionSearch(
+                    profile, snapshot.user, snapshot.frigateVersion, requireNotNull(request),
                 )
-                _state.update {
-                    if (requestId != motionSearchRequestId) it else {
-                        it.copy(motionReview = it.motionReview.copy(jobId = jobId))
+                if (!revalidatePrivacyGrant(grant)) return@launch
+                update { it.copy(jobId = jobId) }
+                if (cancel) {
+                    try {
+                        operationsRepository.cancelMotionSearch(profile, snapshot.user, snapshot.frigateVersion, camera, jobId)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: AuthenticationExpiredException) {
+                        throw error
+                    } catch (error: Exception) {
+                        // Frigate may already have accepted this request. Read the job before offering another action.
+                        logger.warning("Motion Search cancellation response unavailable", error)
                     }
                 }
-                val pollingStartedAt = System.currentTimeMillis()
                 var unknownPolls = 0
-                while (true) {
-                    check(revalidatePrivacyGrant(privacyGrant)) { "This camera is no longer available" }
-                    val status = operationsRepository.loadMotionSearch(
-                        profile,
-                        snapshot.user,
-                        snapshot.frigateVersion,
-                        selectedCamera,
-                        jobId,
-                    )
-                    if (!revalidatePrivacyGrant(privacyGrant)) return@launch
-                    _state.update {
-                        if (requestId != motionSearchRequestId) it else {
-                            it.copy(
-                                motionReview = it.motionReview.copy(
-                                    jobState = status.state,
-                                    results = status.results,
-                                    progress = status.progress,
-                                    errorMessage = status.message.takeIf {
-                                        status.state == MotionSearchJobState.FAILED
-                                    },
-                                ),
-                            )
-                        }
-                    }
-                    if (requestId != motionSearchRequestId) return@launch
-                    if (status.state in MOTION_SEARCH_TERMINAL_STATES) break
+                var polls = 0
+                while (requestId == motionSearchRequestId && revalidatePrivacyGrant(grant)) {
+                    val status = operationsRepository.loadMotionSearch(profile, snapshot.user, snapshot.frigateVersion, camera, jobId)
+                    if (!revalidatePrivacyGrant(grant)) return@launch
+                    val finished = status.state in MOTION_SEARCH_TERMINAL_STATES
                     unknownPolls = if (status.state == MotionSearchJobState.UNKNOWN) unknownPolls + 1 else 0
-                    if (
-                        System.currentTimeMillis() - pollingStartedAt >= MOTION_SEARCH_TIMEOUT_MILLIS ||
-                        unknownPolls >= MOTION_SEARCH_MAX_UNKNOWN_POLLS
-                    ) {
-                        runCatching {
-                            operationsRepository.cancelMotionSearch(
-                                profile,
-                                snapshot.user,
-                                snapshot.frigateVersion,
-                                selectedCamera,
-                                jobId,
-                            )
-                        }
-                        _state.update {
-                            if (requestId != motionSearchRequestId) it else {
-                                it.copy(
-                                    motionReview = it.motionReview.copy(
-                                        searching = false,
-                                        jobState = MotionSearchJobState.FAILED,
-                                        errorMessage = if (unknownPolls >= MOTION_SEARCH_MAX_UNKNOWN_POLLS) {
-                                            "Frigate no longer recognizes this Motion Search. Try again"
-                                        } else {
-                                            "Motion Search took too long. Try a shorter time range"
-                                        },
-                                    ),
-                                )
-                            }
-                        }
-                        return@launch
+                    val paused = unknownPolls >= MOTION_SEARCH_MAX_UNKNOWN_POLLS
+                    update { motion ->
+                        motion.copy(
+                            searching = !finished && !paused,
+                            cancelling = false,
+                            jobState = status.state,
+                            results = status.results,
+                            progress = status.progress,
+                            errorMessage = when {
+                                paused -> "Frigate has not confirmed the scan status"
+                                status.state == MotionSearchJobState.FAILED -> status.message ?: "Motion scan failed"
+                                else -> null
+                            },
+                        )
                     }
-                    delay(MOTION_SEARCH_POLL_MILLIS)
-                }
-                _state.update {
-                    if (requestId != motionSearchRequestId) it else {
-                        it.copy(motionReview = it.motionReview.copy(searching = false))
-                    }
+                    if (finished || paused) return@launch
+                    polls++
+                    delay(if (polls < 20) MOTION_SEARCH_POLL_MILLIS else 2_000L)
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -5280,16 +5846,18 @@ class Phase0ViewModel private constructor(
                 if (error is AuthenticationExpiredException) {
                     handleConnectedFailure(error)
                 } else {
-                    _state.update {
-                        if (requestId != motionSearchRequestId) it else {
-                            it.copy(
-                                motionReview = it.motionReview.copy(
-                                    searching = false,
-                                    jobState = MotionSearchJobState.FAILED,
-                                    errorMessage = error.toOpahFailure().userMessage,
-                                ),
-                            )
-                        }
+                    val failure = error.toOpahFailure()
+                    val unavailable = failure.code == app.opah.tv.data.network.OpahErrorCode.NOT_FOUND ||
+                        failure.code == app.opah.tv.data.network.OpahErrorCode.PERMISSION_DENIED
+                    update { motion ->
+                        motion.copy(
+                            searching = false,
+                            cancelling = false,
+                            jobId = motion.jobId.takeUnless { unavailable },
+                            jobState = if (motion.jobId == null || unavailable) MotionSearchJobState.FAILED else MotionSearchJobState.UNKNOWN,
+                            results = if (unavailable) emptyList() else motion.results,
+                            errorMessage = failure.userMessage,
+                        )
                     }
                 }
             }
@@ -5298,38 +5866,125 @@ class Phase0ViewModel private constructor(
 
     fun cancelMotionSearch() {
         val current = _state.value
-        val jobId = current.motionReview.jobId
-        val camera = current.motionReview.cameraName
-        val profile = current.activeProfile
-        val snapshot = current.snapshot
-        motionSearchJob?.cancel()
-        motionSearchJob = null
-        motionSearchRequestId += 1
-        _state.update {
-            it.copy(
-                motionReview = it.motionReview.copy(
-                    searching = false,
-                    jobState = MotionSearchJobState.CANCELLED,
-                ),
-            )
+        val motion = current.motionReview
+        val camera = motion.cameraName ?: return
+        val jobId = motion.jobId ?: return
+        if (!motion.searching || motion.cancelling) return
+        val grant = issuePrivacyGrant(PrivacySurface.SEARCH, PrivacyTarget.Camera(camera)) ?: return
+        observeMotionSearch(
+            current.activeProfile ?: return, current.snapshot ?: return, camera, grant,
+            existingJob = jobId, cancel = true,
+        )
+    }
+
+    internal fun motionCameras(): List<Camera> = _state.value.snapshot?.cameras.orEmpty().filter { camera ->
+        BuildConfig.DOCUMENTATION_MODE || issuePrivacyGrant(PrivacySurface.SEARCH, PrivacyTarget.Camera(camera.name)) != null
+    }
+
+    internal suspend fun motionPreviews(camera: String, after: Long, before: Long): List<app.opah.tv.data.model.MotionPreviewSegment> {
+        val current = _state.value
+        val profile = current.activeProfile ?: return emptyList()
+        val snapshot = current.snapshot ?: return emptyList()
+        if (!snapshot.capabilities.supports(FrigateFeature.MOTION_SEARCH)) return emptyList()
+        val grant = issuePrivacyGrant(PrivacySurface.SEARCH, PrivacyTarget.Camera(camera)) ?: return emptyList()
+        val rows = repository.loadMotionPreviews(profile, snapshot.user.allowedCameras, camera, after.toDouble(), before.toDouble())
+        return if (revalidatePrivacyGrant(grant)) rows else emptyList()
+    }
+
+    internal suspend fun motionPreviewFrame(camera: String, timestamp: Double): android.graphics.Bitmap? {
+        val profile = _state.value.activeProfile ?: return null
+        val grant = issuePrivacyGrant(PrivacySurface.SEARCH, PrivacyTarget.Camera(camera)) ?: return null
+        val image = reviewImageRepository.recordingFrame(profile, camera, timestamp, 540).getOrNull()
+        return image?.bitmap?.takeIf { revalidatePrivacyGrant(grant) }
+    }
+
+    internal fun historyCameras(): List<Camera> {
+        val snapshot = _state.value.snapshot ?: return emptyList()
+        if (BuildConfig.DOCUMENTATION_MODE) return snapshot.cameras
+        val allowed = visibleCameraNames(PrivacySurface.HISTORY)
+        return snapshot.cameras.filter { it.name in allowed }
+    }
+
+    internal suspend fun historyPreview(request: PlaybackRequest, camera: String, timestamp: Double, height: Int = 180): android.graphics.Bitmap? {
+        val current = _state.value
+        val profile = current.activeProfile ?: return null
+        if (request.historyClock == null || current.playback !== request || !privacyAllowsPlayback(request)) return null
+        val grant = issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(camera)) ?: return null
+        // The frame endpoint can round up to the next second. Avoid showing a frame inside a gap.
+        val recordings = repository.loadRecordingHistory(profile, setOf(camera), camera, timestamp, timestamp + 1)
+        if (recordings.none { it.startTime <= timestamp && timestamp < it.endTime }) return null
+        fun allowed() = _state.value.activeProfile == profile && _state.value.playback === request &&
+            revalidatePrivacyGrant(grant) && privacyAllowsPlayback(request)
+        if (!allowed()) return null
+        val image = reviewImageRepository.recordingFrame(profile, camera, timestamp, height).getOrNull()
+        return image?.bitmap?.takeIf { allowed() }
+    }
+
+    internal suspend fun preparePlusFrame(request: PlaybackRequest, timestamp: Double, stillPaused: () -> Boolean): app.opah.tv.data.PlusFrame {
+        val current = _state.value
+        val profile = requireNotNull(current.activeProfile)
+        val discovery = requireNotNull(current.snapshot)
+        val camera = requireNotNull(request.cameraName)
+        val clock = requireNotNull(request.historyClock)
+        require(timestamp.isFinite() && timestamp >= 0)
+        val millis = Math.round(timestamp * 1000)
+        check(clock.segments.any { millis / 1000.0 >= it.startTime && millis / 1000.0 < it.endTime })
+        val admin = checkNotNull(issuePrivacyGrant(PrivacySurface.ACTION, PrivacyTarget.LocalAction(
+            app.opah.tv.privacy.PrivacyLocalAction.ADMINISTRATIVE_CHANGE)))
+        val frame = checkNotNull(issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(camera, containsRecognition = true)))
+        check(frame.grant.recognitionDisclosure == RecognitionDisclosure.SHOW_ALL)
+        fun checkLocal() {
+            val state = _state.value
+            if (!stillPaused()) throw app.opah.tv.data.FrameReviewUnavailable("The recording moved • Pause again to review this frame")
+            val allowed = !profile.withoutSignIn && !state.privacy.guestModeActive && state.activeProfile == profile &&
+                state.playback === request && state.snapshot?.user == discovery.user &&
+                state.snapshot?.capabilities?.supports(FrigateFeature.PLUS_FRAME_SUBMISSION) == true &&
+                revalidatePrivacyGrant(admin) && revalidatePrivacyGrant(frame)
+            if (!allowed) throw app.opah.tv.data.FrameReviewUnavailable("Access changed • Reopen the recording to review this frame")
         }
-        if (BuildConfig.DOCUMENTATION_MODE || jobId == null || camera == null || profile == null || snapshot == null) {
-            return
+        suspend fun confirmAccount() {
+            val user = container.apiClient.refreshSession(profile)
+            if (user.username != discovery.user.username || !user.role.equals("admin", ignoreCase = true) || camera !in user.allowedCameras) {
+                throw app.opah.tv.data.FrameReviewUnavailable("An administrator with access to this camera must sign in")
+            }
         }
-        viewModelScope.launch {
-            runCatching {
-                operationsRepository.cancelMotionSearch(
-                    profile,
-                    snapshot.user,
-                    snapshot.frigateVersion,
-                    camera,
-                    jobId,
-                )
-            }.onFailure { error -> logger.warning("Cancelling Motion Search failed", error) }
-        }
+        val result = app.opah.tv.data.PlusFrame(container.apiClient, profileRepository, profile,
+            requireNotNull(current.guestAccountKey()), camera, millis, ::checkLocal, ::confirmAccount)
+        result.confirmAccess()
+        return result
+    }
+
+    internal fun historyLink(request: PlaybackRequest, timestamp: Double): String? {
+        val current = _state.value
+        if (current.privacy.guestModeActive) return null
+        if (current.playback !== request || request.historyClock == null) return null
+        val camera = request.cameraName ?: return null
+        if (!privacyAllowsPlayback(request)) return null
+        return historyTimestampUrl(
+            current.activeProfile ?: return null,
+            current.snapshot?.frigateVersion ?: return null,
+            camera,
+            timestamp,
+        )
+    }
+
+    internal suspend fun playChatRecording(cameraName: String, timestamp: Double, stillHere: () -> Boolean): Boolean {
+        val profile = _state.value.activeProfile ?: return false
+        val camera = historyCameras().firstOrNull { it.name == cameraName } ?: return false
+        val grant = issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(cameraName)) ?: return false
+        val now = System.currentTimeMillis() / 1000.0
+        if (!timestamp.isFinite() || timestamp <= 0 || timestamp > now) return false
+        val hour = hourStart(timestamp)
+        val segments = repository.loadRecordingHistory(profile, setOf(cameraName), cameraName, hour, minOf(hour + HISTORY_HOUR_SECONDS, now))
+        val moment = resolveHistoryMoment(segments, timestamp, now) as? HistoryMoment.Available ?: return false
+        if (!stillHere() || _state.value.activeProfile != profile || !revalidatePrivacyGrant(grant)) return false
+        openHistoryAt(cameraName, timestamp)
+        playHistoryMoment(camera, moment)
+        return true
     }
 
     fun openHistoryAt(cameraName: String, timestamp: Double) {
+        if (historyCameras().none { it.name == cameraName }) return
         _state.update { it.copy(history = it.history.copy(cursorTimeSeconds = timestamp)) }
         loadHistory(cameraName, hourStart(timestamp))
     }
@@ -5339,12 +5994,8 @@ class Phase0ViewModel private constructor(
         requestedHourStartSeconds: Double? = null,
     ) {
         val current = _state.value
-        val cameras = if (BuildConfig.DOCUMENTATION_MODE) {
-            current.snapshot?.cameras.orEmpty()
-        } else {
-            val visibleCameraNames = visibleCameraNames(PrivacySurface.HISTORY)
-            current.snapshot?.cameras.orEmpty().filter { it.name in visibleCameraNames }
-        }
+        val cameras = historyCameras()
+        if (cameraName != null && cameras.none { it.name == cameraName }) return
         val selectedCamera = cameraName
             ?: current.history.cameraName?.takeIf { selected -> cameras.any { it.name == selected } }
             ?: cameras.firstOrNull()?.name
@@ -5386,6 +6037,9 @@ class Phase0ViewModel private constructor(
                     history = it.history.copy(
                         cameraName = selectedCamera,
                         hourStartSeconds = requestedHourStartSeconds ?: it.history.hourStartSeconds,
+                        segments = emptyList(),
+                        motion = emptyList(),
+                        hourSummaries = if (cameraChanged) emptyList() else it.history.hourSummaries,
                         summaryLoading = cameraChanged || it.history.hourSummaries.isEmpty(),
                         loading = true,
                         savedMessage = null,
@@ -5441,6 +6095,8 @@ class Phase0ViewModel private constructor(
                     HistoryLoadResult(selectedHour, summaries, segments.await(), motion.await())
                 }
             }.onSuccess { result ->
+                ensureActive()
+                if (_state.value.activeProfile != profile || historyCameras().none { it.name == selectedCamera }) return@launch
                 putHistoryRangeCache(selectedCamera, result)
                 _state.update {
                     it.copy(
@@ -5466,6 +6122,7 @@ class Phase0ViewModel private constructor(
                 if (error is AuthenticationExpiredException) {
                     handleConnectedFailure(error)
                 } else {
+                    ensureActive()
                     logger.warning("Recording history load failed", error)
                     _state.update {
                         it.copy(
@@ -5521,121 +6178,266 @@ class Phase0ViewModel private constructor(
     }
 
     fun playHistorySlot(slot: HistorySlot) {
-        val playbackStart = slot.playbackStartTime ?: return
-        val current = _state.value
-        val cameraName = current.history.cameraName ?: return
-        val camera = current.snapshot?.cameras?.firstOrNull { it.name == cameraName } ?: return
-        if (BuildConfig.DOCUMENTATION_MODE) {
-            _state.update {
-                it.copy(
-                    playback = DocumentationSupport.data.historyPlayback(camera, playbackStart, slot.endTime).copy(
-                        recordingStartTime = playbackStart,
-                        recordingEndTime = slot.endTime,
-                        recordingSaveKey = historySlotKey(cameraName, slot),
-                    ),
-                    activeCameraName = null,
-                )
-            }
-            return
+        val history = _state.value.history
+        val camera = historyCameras().firstOrNull { it.name == history.cameraName } ?: return
+        val selected = slot.playbackStartTime ?: return
+        val clock = app.opah.tv.playback.HistoryClock.create(history.segments, slot.startTime, slot.endTime, selected)
+            ?: return
+        playHistoryMoment(camera, HistoryMoment.Available(slot, clock))
+    }
+
+    private fun playHistoryMoment(camera: Camera, moment: HistoryMoment.Available) {
+        val clock = moment.clock
+        val request = if (BuildConfig.DOCUMENTATION_MODE) {
+            DocumentationSupport.data.historyPlayback(camera, clock.mediaStart, clock.mediaEnd)
+        } else {
+            val profile = _state.value.activeProfile ?: return
+            issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(camera.name)) ?: return
+            PlaybackRequest(
+                title = camera.displayName,
+                uri = repository.recordingPlaybackUrl(profile, camera.name, clock.mediaStart, clock.mediaEnd),
+                kind = PlaybackKind.RECORDED,
+                cameraName = camera.name,
+                detail = "Earlier recording",
+            )
         }
-        issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(cameraName)) ?: return
-        val profile = current.activeProfile ?: return
         _state.update {
             it.copy(
-                playback = PlaybackRequest(
-                    title = camera.displayName,
-                    uri = repository.recordingPlaybackUrl(profile, cameraName, playbackStart, slot.endTime),
-                    kind = PlaybackKind.RECORDED,
-                    cameraName = cameraName,
-                    detail = "Earlier recording",
-                    recordingStartTime = playbackStart,
-                    recordingEndTime = slot.endTime,
-                    recordingSaveKey = historySlotKey(cameraName, slot),
+                playback = request.copy(
+                    recordingStartTime = moment.slot.playbackStartTime,
+                    recordingEndTime = moment.slot.endTime,
+                    recordingSaveKey = historySlotKey(camera.name, moment.slot),
+                    historyClock = clock,
                 ),
                 activeCameraName = null,
+                history = it.history.copy(savedMessage = null),
                 errorMessage = null,
             )
         }
     }
 
-    fun saveHistoryClip(request: PlaybackRequest) {
+    /** Keep the original player paused until the other camera has footage or the owner picks Next. */
+    internal suspend fun switchHistoryCamera(
+        source: PlaybackRequest,
+        cameraName: String,
+        selected: Double,
+    ): HistoryMoment.Gap? {
         val current = _state.value
-        val key = request.recordingSaveKey ?: return
+        if (current.playback !== source || source.historyClock == null) return null
+        val camera = historyCameras().firstOrNull { it.name == cameraName } ?: return null
+        val profile = current.activeProfile ?: return null
+        val grant = issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(cameraName)) ?: return null
+        fun stillAllowed() = _state.value.playback === source && _state.value.activeProfile == profile &&
+            revalidatePrivacyGrant(grant) && privacyAllowsPlayback(source)
+
+        val now = System.currentTimeMillis() / 1000.0
+        val hour = hourStart(selected)
+        val allowed = setOf(cameraName)
+        suspend fun recordings(start: Double) = repository.loadRecordingHistory(
+            profile, allowed, cameraName, start, minOf(start + HISTORY_HOUR_SECONDS, now),
+        )
+        try {
+            val segments = recordings(hour)
+            if (!stillAllowed()) return null
+            when (val result = resolveHistoryMoment(segments, selected, now)) {
+                is HistoryMoment.Available -> {
+                    playHistoryMoment(camera, result)
+                    loadHistory(cameraName, hour)
+                    return null
+                }
+                is HistoryMoment.Gap -> {
+                    if (result.next != null || hour + HISTORY_HOUR_SECONDS >= now) return result
+                    // UTC summary buckets distinguish both occurrences of a repeated local hour.
+                    val summaries = repository.loadRecordingHourSummaries(profile, allowed, cameraName, "UTC")
+                    val utc = TimeZone.getTimeZone("UTC")
+                    val later = summaries.map { recordingHourStart(it, utc) }
+                        .filter { it > hour && it < now }.distinct().sorted()
+                    for (start in later) {
+                        if (!stillAllowed()) return null
+                        val next = recordings(start).firstOrNull { it.endTime > start && it.startTime < now }
+                        if (!stillAllowed()) return null
+                        if (next != null) return result.copy(next = maxOf(start, next.startTime))
+                    }
+                    return result
+                }
+            }
+        } catch (expired: AuthenticationExpiredException) {
+            if (stillAllowed()) handleConnectedFailure(expired)
+            return null
+        }
+    }
+
+    fun saveHistoryClip(request: PlaybackRequest) {
+        val start = request.recordingStartTime?.toLong() ?: return
+        val end = request.recordingEndTime?.toLong() ?: return
+        saveHistoryRange(request, HistoryRange(start, end))
+    }
+
+    internal suspend fun inspectHistoryExport(request: PlaybackRequest, range: HistoryRange): HistoryCoverage {
+        val state = _state.value
+        val camera = requireNotNull(request.cameraName)
+        val profile = requireNotNull(state.activeProfile)
+        val allowed = requireNotNull(state.snapshot).user.allowedCameras
+        val grant = checkNotNull(issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(camera)))
+        fun checkAccess() {
+            check(_state.value.playback === request && _state.value.activeProfile == profile && revalidatePrivacyGrant(grant))
+        }
+        checkAccess()
+        return inspectHistoryRange(range) { page ->
+            checkAccess()
+            repository.loadRecordingHistory(profile, allowed, camera, page.start.toDouble(), page.end.toDouble())
+        }.also { checkAccess() }
+    }
+
+    internal suspend fun loadHistoryTracking(request: PlaybackRequest): app.opah.tv.data.HistoryTracking {
+        val state = _state.value
+        val profile = requireNotNull(state.activeProfile)
+        val snapshot = requireNotNull(state.snapshot)
+        check(snapshot.capabilities.supports(FrigateFeature.HISTORY_TRACKING))
+        val camera = snapshot.cameras.single { it.name == request.cameraName }
+        val clock = requireNotNull(request.historyClock)
+        val grant = checkNotNull(issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(camera.name, containsRecognition = true)))
+        fun checkAccess() = check(_state.value.playback === request && _state.value.activeProfile == profile && revalidatePrivacyGrant(grant))
+        checkAccess()
+        val offset = (camera.tracking?.offsetMillis ?: 0) / 1000.0
+        val from = clock.mediaStart - offset - 3
+        val until = clock.mediaEnd - offset + 3
+        val body = container.apiClient.getHistoryTracking(profile, camera.name, from, until)
+        checkAccess()
+        return app.opah.tv.data.readHistoryTracking(body, camera.name, from, until, camera.tracking,
+            grant.grant.recognitionDisclosure == RecognitionDisclosure.SHOW_ALL)
+    }
+
+    internal fun offersExportPresets(state: Phase0UiState = _state.value): Boolean =
+        !state.privacy.guestModeActive && state.activeProfile?.withoutSignIn == false &&
+            state.snapshot?.user?.role.equals("admin", ignoreCase = true) &&
+            state.snapshot?.capabilities?.supports(FrigateFeature.CUSTOM_EXPORTS) == true
+
+    internal suspend fun exportPresets(account: String): List<app.opah.tv.data.NamedExportPreset> {
+        val profile = verifyPresetAccount(account)
+        return profileRepository.exportPresets(profile, account).also {
+            check(offersExportPresets() && _state.value.guestAccountKey() == account)
+        }
+    }
+
+    internal suspend fun editExportPreset(account: String, original: app.opah.tv.data.NamedExportPreset?, next: app.opah.tv.data.NamedExportPreset?) {
+        val profile = verifyPresetAccount(account)
+        val grant = checkNotNull(issuePrivacyGrant(PrivacySurface.ACTION, PrivacyTarget.LocalAction(
+            app.opah.tv.privacy.PrivacyLocalAction.ADMINISTRATIVE_CHANGE)))
+        profileRepository.editExportPreset(profile, account, original, next) {
+            offersExportPresets() && _state.value.guestAccountKey() == account && revalidatePrivacyGrant(grant)
+        }
+    }
+
+    private suspend fun verifyPresetAccount(account: String): ConnectionProfile {
+        val state = _state.value
+        val profile = requireNotNull(state.activeProfile)
+        val owner = requireNotNull(state.snapshot?.user)
+        val grant = checkNotNull(issuePrivacyGrant(PrivacySurface.ACTION, PrivacyTarget.LocalAction(
+            app.opah.tv.privacy.PrivacyLocalAction.ADMINISTRATIVE_CHANGE)))
+        fun allowed() = offersExportPresets() && _state.value.guestAccountKey() == account && revalidatePrivacyGrant(grant)
+        check(allowed())
+        val fresh = container.apiClient.refreshSession(profile)
+        check(fresh.username == owner.username && fresh.role.equals("admin", ignoreCase = true) && allowed())
+        return profile
+    }
+
+    internal fun saveHistoryRange(request: PlaybackRequest, range: HistoryRange, timeLapse: Boolean = false,
+        preset: app.opah.tv.data.NamedExportPreset? = null) {
+        val current = _state.value
+        val slotKey = request.recordingSaveKey ?: return
         val camera = request.cameraName ?: return
-        val start = request.recordingStartTime ?: return
-        val end = request.recordingEndTime ?: return
-        if (
-            key in current.history.savedSlotKeys || current.history.savingSlotStartTime != null ||
-            end <= start
-        ) return
+        val first = request.recordingStartTime ?: return
+        val last = request.recordingEndTime ?: return
+        if (current.playback !== request || current.history.savingSlotStartTime != null ||
+            range.duration <= 0 || range.start < 0) return
+        val insideSlot = range.start >= first.toLong() && range.end <= last.toLong()
+        if (insideSlot && request.historyClock != null && !range.hasFootage(request.historyClock.segments)) return
+        if (!insideSlot && (request.historyClock == null || range.end > System.currentTimeMillis() / 1000)) return
+        val rangeKey = if (range.start == first.toLong() && range.end == last.toLong()) slotKey
+            else "$camera:${range.start}:${range.end}"
+        val key = when {
+            preset != null -> "$rangeKey:preset:" + preset.receiptBinding
+            timeLapse -> "$rangeKey:time-lapse"
+            else -> rangeKey
+        }
+        if (preset != null && (timeLapse || !offersExportPresets(current))) return
+        if (timeLapse && current.snapshot?.capabilities?.supports(FrigateFeature.CUSTOM_EXPORTS) != true) return
+        if (key in current.history.savedSlotKeys) {
+            _state.update { it.copy(history = it.history.copy(savedMessage = "Already saved in Clips")) }
+            return
+        }
         if (BuildConfig.DOCUMENTATION_MODE) {
             _state.update {
-                it.copy(
-                    history = it.history.copy(
-                        savedSlotKeys = it.history.savedSlotKeys + key,
-                        savedMessage = "Recording saved in Frigate",
-                    ),
-                )
+                it.copy(history = it.history.copy(savedSlotKeys = it.history.savedSlotKeys + key,
+                    savedMessage = "Recording saved in Frigate"))
             }
             return
         }
-        val historyPrivacyGrant = issuePrivacyGrant(
-            PrivacySurface.HISTORY,
-            PrivacyTarget.Camera(camera),
-        ) ?: return
-        val actionPrivacyGrant = issuePrivacyGrant(
-            PrivacySurface.ACTION,
-            PrivacyTarget.LocalAction(app.opah.tv.privacy.PrivacyLocalAction.ADMINISTRATIVE_CHANGE),
-        ) ?: return
         val profile = current.activeProfile ?: return
-        val allowed = visibleCameraNames(PrivacySurface.HISTORY)
-        if (camera !in allowed) return
-        val displayName = current.snapshot?.authorizedCameraNames?.get(camera)
-            ?: camera.replace('_', ' ')
-        val started = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-            .format(Date((start * 1_000).toLong()))
-        val name = "$displayName recording $started".take(256)
-        _state.update {
-            it.copy(history = it.history.copy(savingSlotStartTime = start, savedMessage = null))
-        }
+        val discovery = current.snapshot ?: return
+        if (!discovery.capabilities.supports(FrigateFeature.RECORDING_EXPORT)) return
+        val historyGrant = issuePrivacyGrant(PrivacySurface.HISTORY, PrivacyTarget.Camera(camera)) ?: return
+        val actionGrant = issuePrivacyGrant(PrivacySurface.ACTION, PrivacyTarget.LocalAction(
+            app.opah.tv.privacy.PrivacyLocalAction.ADMINISTRATIVE_CHANGE,
+        )) ?: return
+        fun authorized() = _state.value.activeProfile == profile &&
+            _state.value.snapshot?.user?.username == discovery.user.username &&
+            (preset == null || offersExportPresets()) &&
+            revalidatePrivacyGrant(historyGrant) && revalidatePrivacyGrant(actionGrant)
+        _state.update { it.copy(history = it.history.copy(savingSlotStartTime = first, savedMessage = "Checking export")) }
         viewModelScope.launch {
-            runCatching { repository.saveRecordingClip(profile, allowed, camera, start, end, name) }
-                .onSuccess {
-                    if (
-                        !revalidatePrivacyGrant(historyPrivacyGrant) ||
-                        !revalidatePrivacyGrant(actionPrivacyGrant)
-                    ) {
-                        _state.update { state ->
-                            state.copy(history = state.history.copy(savingSlotStartTime = null))
-                        }
-                        return@onSuccess
-                    }
-                    _state.update { state ->
-                        state.copy(
-                            history = state.history.copy(
-                                savingSlotStartTime = null,
-                                savedSlotKeys = state.history.savedSlotKeys + key,
-                                savedMessage = "Recording saved in Frigate",
-                            ),
-                            exports = ExportsUiState(),
-                        )
+            try {
+                if (preset != null) {
+                    val account = requireNotNull(current.guestAccountKey())
+                    if (preset !in exportPresets(account)) {
+                        if (authorized()) _state.update { it.copy(history = it.history.copy(savedMessage = "This preset changed • Choose it again")) }
+                        return@launch
                     }
                 }
-                .onFailure { error ->
-                    if (error is AuthenticationExpiredException) {
-                        handleConnectedFailure(error)
-                    } else {
-                        logger.warning("Saving a History recording failed", error)
-                        _state.update {
-                            it.copy(
-                                history = it.history.copy(
-                                    savingSlotStartTime = null,
-                                    savedMessage = error.toOpahFailure().userMessage,
-                                ),
-                            )
-                        }
-                    }
+                if (!insideSlot && !inspectHistoryExport(request, range).hasFootage) {
+                    if (authorized()) _state.update { it.copy(history = it.history.copy(savedMessage = "No recording in this range")) }
+                    return@launch
                 }
+                val result = repository.historyExports.save(
+                    profile, discovery.user.username, discovery.frigateVersion,
+                    HistoryExport(camera, range.start, range.end, timeLapse, preset), profileRepository, ::authorized,
+                )
+                if (!authorized()) return@launch
+                val message = when (result) {
+                    HistoryExportStatus.SAVED -> "Saved in Clips • ${historyMomentLabel(range.start.toDouble())} • ${range.duration} sec"
+                    HistoryExportStatus.PROCESSING -> "Frigate is preparing this recording • Check Clips or select the same range to check again"
+                    HistoryExportStatus.FAILED -> "Frigate couldn’t save the recording • Try again"
+                    HistoryExportStatus.UNCERTAIN -> "Export unconfirmed • Select the same range to check again"
+                    HistoryExportStatus.NO_MATCH -> "No matching export found • Check Clips before saving again"
+                }
+                _state.update { state ->
+                    state.copy(
+                        history = state.history.copy(
+                            savedSlotKeys = if (result == HistoryExportStatus.SAVED) state.history.savedSlotKeys + key
+                                else state.history.savedSlotKeys,
+                            savedMessage = message.takeIf { state.playback === request },
+                        ),
+                        exports = ExportsUiState(),
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (!authorized()) return@launch
+                if (error is AuthenticationExpiredException) handleConnectedFailure(error)
+                else _state.update { state ->
+                    state.copy(history = state.history.copy(
+                        savedMessage = error.toOpahFailure().userMessage.trimEnd('.').takeIf { state.playback === request },
+                    ))
+                }
+            } finally {
+                _state.update { state ->
+                    if (state.activeProfile == profile && state.history.savingSlotStartTime == first) {
+                        state.copy(history = state.history.copy(savingSlotStartTime = null))
+                    } else state
+                }
+            }
         }
     }
 
@@ -5790,6 +6592,7 @@ class Phase0ViewModel private constructor(
                         recognizedLicensePlate = filters.recognizedLicensePlate,
                         eventId = eventId,
                         limit = ACTIVITY_SEARCH_PAGE_SIZE,
+                        scope = filters.scope,
                     ),
                 )
             }.onSuccess { results ->
@@ -5836,6 +6639,52 @@ class Phase0ViewModel private constructor(
             }
         }
         return true
+    }
+
+    internal suspend fun prepareEventEditor(event: SearchEvent): EventMetadataEditor? {
+        val current = _state.value
+        val snapshot = current.snapshot ?: return null
+        val profile = current.activeProfile ?: return null
+        if (!snapshot.capabilities.supports(FrigateFeature.EVENT_METADATA_EDIT) || current.privacy.guestModeActive) return null
+        val cameraGrant = issuePrivacyGrant(PrivacySurface.SEARCH, PrivacyTarget.Camera(event.camera, containsRecognition = true))
+            ?.takeIf { it.grant.recognitionDisclosure == RecognitionDisclosure.SHOW_ALL } ?: return null
+        val actionGrant = issuePrivacyGrant(PrivacySurface.ACTION, PrivacyTarget.LocalAction(
+            app.opah.tv.privacy.PrivacyLocalAction.ADMINISTRATIVE_CHANGE,
+        )) ?: return null
+        fun authorized(): Boolean {
+            val state = _state.value
+            return state.activeProfile == profile && state.snapshot?.user == snapshot.user &&
+                state.privacy.ownerRecognitionDisclosure == RecognitionDisclosure.SHOW_ALL &&
+                !state.privacy.guestModeActive && revalidatePrivacyGrant(cameraGrant) && revalidatePrivacyGrant(actionGrant) &&
+                state.activitySearch.results.any { it.id == event.id && it.camera == event.camera }
+        }
+        fun updateResult(updated: SearchEvent) {
+            if (authorized()) _state.update { state ->
+                state.copy(activitySearch = state.activitySearch.copy(results = state.activitySearch.results.map { row ->
+                    if (row.id == event.id && row.camera == event.camera) updated.copy(matchedScope = row.matchedScope) else row
+                }))
+            }
+        }
+        suspend fun read() = operationsRepository.readEditableEvent(profile, snapshot.frigateVersion, snapshot.user.username, event, ::authorized)
+        val fresh = read()
+        val account = current.guestAccountKey()
+        val processing = if (account != null && !profile.withoutSignIn) {
+            val key = account + "/" + event.camera.length + "/" + event.camera + "/" + event.id + "/" + event.startTime.toBits()
+            val check = { check(authorized()) }
+            app.opah.tv.data.EventProcessing(readEvent = { read().also(::updateResult) },
+                configuration = { check(); kotlinx.serialization.json.Json.parseToJsonElement(
+                    container.apiClient.getAccountConfiguration(profile)) as kotlinx.serialization.json.JsonObject },
+                receipt = { profileRepository.eventReceipt(profile, key) },
+                change = { old, next -> profileRepository.changeEventReceipt(profile,key,old,next,check) },
+                write = { kind -> container.apiClient.requestEventProcessing(profile,event.id,kind) }, checkAccess = check)
+        } else null
+        return EventMetadataEditor(fresh, processing) { field, value ->
+            val result = operationsRepository.editEvent(
+                profile, snapshot.frigateVersion, snapshot.user.username, fresh, field, value, ::authorized,
+            )
+            updateResult(result.event)
+            result.message
+        }
     }
 
     fun playSearchEvent(event: SearchEvent) {
@@ -5950,7 +6799,7 @@ class Phase0ViewModel private constructor(
             return
         }
         viewModelScope.launch {
-            if (!profile.withoutSignIn && !sessionManager.hasSavedCredential()) {
+            if (profile.proxyId == null && !profile.withoutSignIn && !sessionManager.hasSavedCredential()) {
                 finishSignedOut(message)
             } else {
                 loadSavedSession(profile, "Reconnecting…")
@@ -5964,7 +6813,16 @@ class Phase0ViewModel private constructor(
     ) {
         beginWork(progressMessage)
         runCatching {
-            val user = sessionManager.restore(profile)
+            val user = if (profile.proxyId != null) {
+                val connection = withContext(Dispatchers.IO) { container.proxyConnections.restore(profile) }
+                if (profile.withoutSignIn) container.apiClient.refreshSession(profile) else {
+                    try {
+                        container.apiClient.refreshSession(profile)
+                    } catch (_: AuthenticationExpiredException) {
+                        container.apiClient.login(profile, connection.password)
+                    }
+                }
+            } else sessionManager.restore(profile)
             repository.discoverEssential(profile, user)
         }
             .onSuccess { bootstrap ->
@@ -5996,6 +6854,14 @@ class Phase0ViewModel private constructor(
         preferRtpTcpOverride: Boolean? = null,
         exactSourceOnly: Boolean = false,
     ) {
+        if (profile.proxyId != null) {
+            if (!compatibilityTest && canPlayUsingHttps(camera, option.streamName)) {
+                playUsingHttps(camera, option.streamName)
+            } else {
+                _state.update { it.copy(errorMessage = "This camera could not open live video through the proxy") }
+            }
+            return
+        }
         if (!BuildConfig.DOCUMENTATION_MODE) {
             val current = _state.value
             val snapshot = current.snapshot
@@ -6015,6 +6881,7 @@ class Phase0ViewModel private constructor(
                     useSavedStrategyFirst = compatibilityTestUseSavedStrategyFirst,
                     automaticAlternativeEnabled = if (!compatibilityTest) ::automaticLiveRecoveryEnabled else ({ false }),
                     prepareAlternative = if (!compatibilityTest) ::prepareAutomaticHttpLive else null,
+                    compatibilityCheck = compatibilityTest,
                 )
             }
                 .onSuccess { requestId ->
@@ -6140,7 +7007,10 @@ class Phase0ViewModel private constructor(
                             )
                         }.getOrDefault(emptyList())
                         HistoryLoadResult(adjacentHour, emptyList(), segments, motion)
-                    }.onSuccess { putHistoryRangeCache(cameraName, it) }
+                    }.onSuccess {
+                        ensureActive()
+                        putHistoryRangeCache(cameraName, it)
+                    }
                         .onFailure { error ->
                             if (error is AuthenticationExpiredException) handleConnectedFailure(error)
                         }
@@ -6161,7 +7031,15 @@ class Phase0ViewModel private constructor(
         "$cameraName:${hourStartSeconds.toLong()}"
 
     private fun publishConnected(profile: ConnectionProfile, bootstrap: DiscoveryBootstrap) {
+        val changed = _state.value.activeProfile != profile ||
+            _state.value.snapshot?.user?.username != bootstrap.snapshot.user.username
+        val exportAccessChanged = changed || _state.value.snapshot?.user != bootstrap.snapshot.user
+        if (changed) ptzWebSocketClient.disconnect()
+        if (changed && _state.value.monitorMode != null) closeMonitorMode()
         container.onAuthenticatedConnection(profile, bootstrap.snapshot.frigateVersion)
+        exportsLoadJob?.cancel()
+        exportsLoadScope = null
+        historyLoadJob?.cancel()
         historyPrefetchJob?.cancel()
         historyRangeCache.clear()
         cameraImageFailureCounts.clear()
@@ -6173,9 +7051,14 @@ class Phase0ViewModel private constructor(
                 errorMessage = null,
                 savedProfile = profile,
                 activeProfile = profile,
-                snapshot = bootstrap.snapshot,
+                snapshot = if (profile.proxyId == null) bootstrap.snapshot else bootstrap.snapshot.copy(
+                    birdseye = bootstrap.snapshot.birdseye.copy(streamAvailable = false),
+                ),
+                playback = it.playback.takeUnless { changed },
+                activeCameraName = it.activeCameraName.takeUnless { changed },
                 recentActivityLoaded = false,
                 cameraGroupView = null,
+                exports = if (exportAccessChanged) ExportsUiState() else it.exports.copy(loading = false, loadedOnce = false),
                 review = ReviewBrowserState(countsLoading = true),
                 history = HistoryBrowserState(),
                 activitySearch = ActivitySearchState(),
@@ -6239,7 +7122,9 @@ class Phase0ViewModel private constructor(
                     _state.update { current ->
                         if (current.activeProfile == profile) {
                             current.copy(
-                                snapshot = snapshot,
+                                snapshot = if (profile.proxyId == null) snapshot else snapshot.copy(
+                                    birdseye = snapshot.birdseye.copy(streamAvailable = false),
+                                ),
                                 recentActivityLoaded = true,
                             )
                         } else {
@@ -6552,7 +7437,7 @@ class Phase0ViewModel private constructor(
     }
 
     fun unlockPrivacy(pin: CharArray) {
-        if (_state.value.privacy.busy) {
+        if (_state.value.privacy.busy || _state.value.privacy.guestModeActive) {
             pin.fill('\u0000')
             return
         }
@@ -6572,6 +7457,43 @@ class Phase0ViewModel private constructor(
                 }
                 else -> publishPinUnlockFailure(result)
             }
+        }
+    }
+
+    internal fun configureGuest(cameras: Set<String>, atStartup: Boolean, start: Boolean = false) {
+        val current = _state.value
+        val discovery = current.snapshot ?: return
+        val profile = current.activeProfile ?: return
+        if (current.privacy.guestModeActive || !current.privacy.pinSelectionsUnlocked) return
+        val session = PrivacySessionEvidence(true, AuthorizationFreshness.FRESH,
+            discovery.user.allowedCameras, current.guestAccountKey())
+        launchPrivacyMutation(if (start) "Guest Mode is on" else "Guest preferences saved") {
+            if (_state.value.activeProfile != profile || _state.value.snapshot?.user != discovery.user) {
+                PrivacyPolicyMutationResult.Rejected
+            } else privacyRepository.configureGuest(session, cameras, atStartup, start, SystemClock::elapsedRealtime)
+        }
+    }
+
+    internal fun canLeaveGuest(): Boolean {
+        val privacy = _state.value.privacy
+        return privacy.guestModeActive && !privacy.pinRecordCorrupt && (!privacy.pinConfigured ||
+            container.pinUnlockSessionOwner.currentProof(privacy.epoch, SystemClock.elapsedRealtime()) != null)
+    }
+
+    internal fun leaveGuest(pin: CharArray? = null) {
+        val privacy = _state.value.privacy
+        if (!privacy.guestModeActive || privacy.busy) {
+            pin?.fill('\u0000')
+            return
+        }
+        updatePrivacyBusy()
+        viewModelScope.launch {
+            val verified = if (pin != null) pinCredentialService.verifyForSingleAction(pin) else null
+            if (pin != null && verified == null) {
+                _state.update { it.copy(privacy = it.privacy.copy(busy = false, errorMessage = "Couldn’t verify PIN")) }
+                return@launch
+            }
+            publishPrivacyMutation(privacyRepository.leaveGuest(verified, SystemClock::elapsedRealtime), "Guest Mode is off")
         }
     }
 
@@ -6598,7 +7520,7 @@ class Phase0ViewModel private constructor(
             it.copy(
                 privacy = it.privacy.copy(
                     unlockedScopes = proof?.scopes.orEmpty(),
-                    pinSelectionsUnlocked = proof != null,
+                    pinSelectionsUnlocked = proof != null && !it.privacy.guestModeActive,
                 ),
             )
         }
@@ -6616,6 +7538,7 @@ class Phase0ViewModel private constructor(
                 authenticated = current.activeProfile != null,
                 authorizationFreshness = AuthorizationFreshness.FRESH,
                 allowedCameraIds = discovery.user.allowedCameras,
+                account = if (current.privacy.guestModeActive) current.guestAccountKey() else null,
             ),
             nowMonotonicMillis = SystemClock.elapsedRealtime(),
         )
@@ -6642,6 +7565,7 @@ class Phase0ViewModel private constructor(
                 authenticated = current.activeProfile != null,
                 authorizationFreshness = AuthorizationFreshness.FRESH,
                 allowedCameraIds = discovery.user.allowedCameras,
+                account = if (current.privacy.guestModeActive) current.guestAccountKey() else null,
             ),
             nowMonotonicMillis = SystemClock.elapsedRealtime(),
         )
@@ -6661,6 +7585,15 @@ class Phase0ViewModel private constructor(
         val cameraNames = _state.value.snapshot?.user?.allowedCameras.orEmpty()
         if (cameraNames.isEmpty()) return emptySet()
         if (BuildConfig.DOCUMENTATION_MODE) return cameraNames
+        // A mixed collection can require a PIN. Use individual grants for the two recording browsers.
+        if (surface == PrivacySurface.HISTORY || surface == PrivacySurface.CLIP) {
+            return cameraNames.filterTo(mutableSetOf()) { camera ->
+                val target = if (surface == PrivacySurface.CLIP) {
+                    PrivacyTarget.CameraCollection("clip-camera", setOf(camera))
+                } else PrivacyTarget.Camera(camera)
+                issuePrivacyGrant(surface, target) != null
+            }
+        }
         return issuePrivacyGrant(
             surface = surface,
             target = PrivacyTarget.CameraCollection("ui-camera-scope", cameraNames),
@@ -6716,7 +7649,9 @@ class Phase0ViewModel private constructor(
             reviewDetailJob?.cancel()
             reviewPlaybackNavigationJob?.cancel()
         }
-        if (historyCameras.isEmpty()) historyLoadJob?.cancel()
+        if (current.history.cameraName !in historyCameras) historyLoadJob?.cancel()
+        historyPrefetchJob?.cancel()
+        historyRangeCache.clear()
         val similaritySourceRevoked = current.activitySearch.isSimilaritySearch &&
             current.activitySearch.similarToCamera !in searchCameras
         if (searchCameras.isEmpty() || similaritySourceRevoked) {
@@ -7136,10 +8071,10 @@ private fun ReviewItem.isInReviewCountWindow(): Boolean =
     BuildConfig.DOCUMENTATION_MODE ||
         startTime >= (System.currentTimeMillis() / 1_000.0) - REVIEW_COUNT_WINDOW_SECONDS
 
-private fun recordingHourStart(summary: RecordingHourSummary): Double {
+private fun recordingHourStart(summary: RecordingHourSummary, zone: TimeZone = TimeZone.getDefault()): Double {
     val parser = SimpleDateFormat("yyyy-MM-dd HH", Locale.US).apply {
         isLenient = false
-        timeZone = TimeZone.getDefault()
+        timeZone = zone
     }
     return parser.parse("${summary.day} ${summary.hour.toString().padStart(2, '0')}")
         ?.time
@@ -7195,7 +8130,6 @@ private const val MOTION_SEARCH_CONTEXT_SECONDS = 15 * 60.0
 private const val MOTION_SEARCH_POLL_MILLIS = 500L
 private const val MONITOR_TICK_MILLIS = 250L
 private const val MAX_BATCH_EXPORT_ITEMS = 50
-private const val MOTION_SEARCH_TIMEOUT_MILLIS = 2 * 60 * 1_000L
 private const val MOTION_SEARCH_MAX_UNKNOWN_POLLS = 3
 private const val MAX_HISTORY_RANGE_CACHE_ENTRIES = 6
 private const val MAX_SHARED_CLIP_BYTES = 512L * 1_024 * 1_024

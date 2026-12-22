@@ -79,7 +79,11 @@ internal class LiveGuidedSetupActions(
             deliveryInstruction = proof.instruction, sharedPause = notificationPauseLabel(container.notificationPause.snapshot()),
             notificationsPaused = container.notificationPause.snapshot().paused)
     }
-    override fun frigateForm(): NativeSetupForm = NativeFrigateSetup(activity, viewModel.state.value.savedProfile, ::allowed) { test, values, withoutSignIn, result ->
+    override fun frigateForm(): NativeSetupForm = NativeFrigateSetup(activity, viewModel.state.value.savedProfile, ::allowed,
+        submitProxy = { test, values, credentials, result ->
+            viewModel.submitProxyConnection(values[0], values[1], values[2], credentials, test, result)
+        },
+    ) { test, values, withoutSignIn, result ->
         if (test) viewModel.testSetupConnection(values[0], values[1], values[2], values[3], values[4], withoutSignIn, result)
         else viewModel.connect(values[0], values[1], values[2], values[3], values[4], withoutSignIn, result)
     }

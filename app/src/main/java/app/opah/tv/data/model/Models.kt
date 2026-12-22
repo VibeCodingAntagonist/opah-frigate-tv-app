@@ -6,6 +6,7 @@ data class ConnectionProfile(
     val rtspHostOverride: String? = null,
     val rtspPort: Int = 8554,
     val withoutSignIn: Boolean = isDefaultFrigateInternalPort(apiBaseUrl),
+    val proxyId: String? = null,
 )
 
 internal fun isDefaultFrigateInternalPort(apiBaseUrl: String): Boolean =
@@ -22,7 +23,10 @@ data class Camera(
     val displayName: String,
     val order: Int,
     val streams: List<LiveStreamOption>,
+    val tracking: CameraTrackingConfig? = null,
 )
+
+data class CameraTrackingConfig(val width: Int?, val height: Int?, val fps: Int, val offsetMillis: Int)
 
 data class CameraGroup(
     val name: String,
@@ -38,6 +42,7 @@ data class SavedCameraView(
     val secondCameraName: String,
     val thirdCameraName: String? = null,
     val fourthCameraName: String? = null,
+    val layoutsByAccount: Map<String, Map<String, CameraTileRect>> = emptyMap(),
 ) {
     val cameraNames: List<String>
         get() = listOfNotNull(firstCameraName, secondCameraName, thirdCameraName, fourthCameraName)
@@ -161,6 +166,24 @@ data class ReviewSearchQuery(
     val limit: Int = 100,
 )
 
+enum class EventSearchScope(val label: String, val apiValue: String) {
+    IMAGES("Images", "thumbnail"),
+    DESCRIPTIONS("Descriptions", "description"),
+    BOTH("Images and descriptions", "thumbnail,description"),
+}
+
+enum class EventMetadataField(val label: String, val path: String, val parameter: String) {
+    DESCRIPTION("Description", "description", "description"),
+    SUBLABEL("Sublabel", "sub_label", "subLabel"),
+    PLATE("License plate", "recognized_license_plate", "recognizedLicensePlate");
+
+    fun value(event: SearchEvent): String = when (this) {
+        DESCRIPTION -> event.description
+        SUBLABEL -> event.subLabel
+        PLATE -> event.recognizedLicensePlate
+    }.orEmpty()
+}
+
 data class EventSearchQuery(
     val text: String?,
     val cameras: Set<String>,
@@ -172,6 +195,7 @@ data class EventSearchQuery(
     val recognizedLicensePlate: String? = null,
     val eventId: String? = null,
     val limit: Int = 50,
+    val scope: EventSearchScope = EventSearchScope.IMAGES,
 )
 
 private const val MAX_LITERAL_LICENSE_PLATE_FILTER_LENGTH = 32
@@ -203,11 +227,21 @@ data class SearchEvent(
     val averageEstimatedSpeed: Double? = null,
     val attributes: List<String> = emptyList(),
     val hasClip: Boolean = true,
+    val matchedScope: EventSearchScope? = null,
+    val hasSnapshot: Boolean = false,
+    val objectType: String? = null,
 )
 
 data class RecordingSegment(
     val startTime: Double,
     val endTime: Double,
+)
+
+/** An absent heatmap means the server didn't supply cell data for this segment. */
+data class MotionPreviewSegment(
+    val start: Double,
+    val end: Double,
+    val cells: Map<Int, Double>?,
 )
 
 data class RecordingHourSummary(

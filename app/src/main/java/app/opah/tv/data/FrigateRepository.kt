@@ -13,6 +13,7 @@ import app.opah.tv.data.model.ReviewSearchQuery
 import app.opah.tv.data.model.ReviewCounts
 import app.opah.tv.data.model.RecordingHourSummary
 import app.opah.tv.data.model.MotionActivity
+import app.opah.tv.data.model.MotionPreviewSegment
 import app.opah.tv.data.model.RecordingSegment
 import app.opah.tv.data.model.RecordingExport
 import app.opah.tv.data.model.RecordingExportStart
@@ -220,6 +221,19 @@ class FrigateRepository(
         return parsers.parseRecordingSegments(api.getRecordings(profile, camera, after, before))
     }
 
+    suspend fun loadMotionPreviews(
+        profile: ConnectionProfile,
+        allowedCameras: Set<String>,
+        camera: String,
+        after: Double,
+        before: Double,
+    ): List<MotionPreviewSegment> {
+        require(camera in allowedCameras)
+        require(before > after && before - after <= 900)
+        return parsers.parseMotionPreviews(api.getRecordings(profile, camera, after, before))
+            .filter { it.end > after && it.start < before }
+    }
+
     suspend fun loadRecordingHourSummaries(
         profile: ConnectionProfile,
         allowedCameras: Set<String>,
@@ -297,6 +311,8 @@ class FrigateRepository(
             api.startRecordingExport(profile, camera, startTime, endTime, name),
         )
     }
+
+    internal val historyExports = HistoryExports(api, parsers, versionPolicy)
 
     fun exportPlaybackUrl(
         profile: ConnectionProfile,

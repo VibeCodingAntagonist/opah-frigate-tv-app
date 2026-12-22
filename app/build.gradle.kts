@@ -1,3 +1,12 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
+
 plugins {
     id("com.android.application")
     id("androidx.room")
@@ -8,10 +17,10 @@ plugins {
 
 val opahVersionCode = providers.gradleProperty("opah.versionCode")
     .map(String::toInt)
-    .orElse(7005)
+    .orElse(8000)
     .get()
 val opahVersionName = providers.gradleProperty("opah.versionName")
-    .orElse("0.7.4")
+    .orElse("0.8.0")
     .get()
 
 val releaseKeystoreFile = providers.environmentVariable("OPAH_RELEASE_KEYSTORE_FILE").orNull
@@ -150,6 +159,49 @@ android {
     }
 }
 
+// RtpPacketReorderingQueue, Copyright 2021 The Android Open Source Project, Apache License 2.0.
+// Opah changes the sequence comparison to the signed 16-bit difference from AndroidX main:
+// https://github.com/androidx/media/blob/main/libraries/exoplayer_rtsp/src/main/java/androidx/media3/exoplayer/rtsp/RtpPacketReorderingQueue.java
+// Keep the published dependency and its metadata. Backport just that method until
+// a stable Media3 release passes the rollover playback and packet-ordering tests.
+abstract class RtpSequenceRolloverFix : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: ClassData) =
+        classData.className == "androidx.media3.exoplayer.rtsp.RtpPacketReorderingQueue"
+
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
+        object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            private var applied = false
+
+            override fun visitMethod(
+                access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?,
+            ): MethodVisitor? {
+                val method = super.visitMethod(access, name, descriptor, signature, exceptions)
+                if (name != "calculateSequenceNumberShift" || descriptor != "(II)I") return method
+                check(access and Opcodes.ACC_STATIC != 0 && !applied)
+                // return (short) (sequenceNumber - previousSequenceNumber)
+                method.visitCode()
+                method.visitVarInsn(Opcodes.ILOAD, 0)
+                method.visitVarInsn(Opcodes.ILOAD, 1)
+                method.visitInsn(Opcodes.ISUB)
+                method.visitInsn(Opcodes.I2S)
+                method.visitInsn(Opcodes.IRETURN)
+                method.visitMaxs(2, 2)
+                method.visitEnd()
+                applied = true
+                return null
+            }
+
+            override fun visitEnd() {
+                check(applied) { "Review the Media3 RTSP rollover backport for this dependency" }
+                super.visitEnd()
+            }
+        }
+}
+
+androidComponents.onVariants { variant ->
+    variant.instrumentation.transformClassesWith(RtpSequenceRolloverFix::class.java, InstrumentationScope.ALL) {}
+}
+
 room {
     schemaDirectory("$projectDir/schemas")
 }
@@ -177,14 +229,19 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     implementation("androidx.media3:media3-exoplayer:1.11.0")
-    implementation("androidx.media3:media3-exoplayer-rtsp:1.11.0")
+    implementation("androidx.media3:media3-exoplayer-rtsp") {
+        version { strictly("1.11.0") }
+        because("RtpSequenceRolloverFix targets this exact Media3 implementation")
+    }
     implementation("androidx.media3:media3-exoplayer-hls:1.11.0")
     implementation("androidx.media3:media3-datasource-okhttp:1.11.0")
     implementation("androidx.media3:media3-ui:1.11.0")
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
 
     implementation("com.squareup.okhttp3:okhttp:5.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("org.yaml:snakeyaml:2.7")
     ksp("androidx.room:room-compiler:2.8.4")
 
     testImplementation("junit:junit:4.13.2")

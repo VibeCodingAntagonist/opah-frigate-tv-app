@@ -37,6 +37,7 @@ internal data class NativeSearchSelection(
     val objectId: String? = null,
     val zoneId: String? = null,
     val timeRange: ActivitySearchTimeRange = ActivitySearchTimeRange.ALL,
+    val scope: app.opah.tv.data.model.EventSearchScope = app.opah.tv.data.model.EventSearchScope.IMAGES,
 )
 
 /** Bounds untrusted saved values without treating identifiers as access grants. */

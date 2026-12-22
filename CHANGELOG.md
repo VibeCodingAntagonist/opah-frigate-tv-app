@@ -2,6 +2,13 @@
 
 [Update Opah on your TV](docs/installation.md#update-opah) · [See the screens](docs/screenshots.md) · [Check compatibility](docs/compatibility.md#tested-versions)
 
+## 0.8.0
+
+Switch recorded cameras at the same moment, share that time, or export a
+selected range. Guest Mode limits the cameras available on a shared TV.
+Opah also gives slow-starting live streams more time and can return to the
+preferred stream after a temporary fallback. [Opah 0.8.0](docs/releases/v0.8.0.md)
+
 ## 0.7.4
 
 **Find a connection problem from the TV.** In **Settings → Connections**,

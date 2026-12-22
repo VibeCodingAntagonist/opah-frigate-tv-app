@@ -39,6 +39,9 @@ data class MotionReviewUiState(
     val searching: Boolean = false,
     val searchedOnce: Boolean = false,
     val errorMessage: String? = null,
+    val customRegion: List<MotionSearchPoint>? = null,
+    val scanOptions: MotionScanOptions = MotionScanOptions(),
+    val cancelling: Boolean = false,
 )
 
 internal fun MotionReviewUiState.withMotionSearchSelection(
@@ -47,6 +50,7 @@ internal fun MotionReviewUiState.withMotionSearchSelection(
 ): MotionReviewUiState = copy(
     cameraName = cameraName.ifBlank { this.cameraName },
     regionIndex = regionIndex.coerceIn(0, 8),
+    customRegion = null,
     jobId = null,
     jobState = MotionSearchJobState.UNKNOWN,
     results = emptyList(),
@@ -209,6 +213,7 @@ data class ActivitySearchFilters(
     val zone: String? = null,
     val recognizedLicensePlate: String? = null,
     val timeRange: ActivitySearchTimeRange = ActivitySearchTimeRange.ALL,
+    val scope: app.opah.tv.data.model.EventSearchScope = app.opah.tv.data.model.EventSearchScope.IMAGES,
 )
 
 data class ActivitySearchState(
@@ -228,6 +233,12 @@ data class ActivitySearchState(
 )
 
 internal data class ActivitySimilaritySeed(val eventId: String, val cameraName: String, val label: String)
+
+internal class EventMetadataEditor(
+    val current: SearchEvent,
+    val processing: app.opah.tv.data.EventProcessing?,
+    val save: suspend (app.opah.tv.data.model.EventMetadataField, String) -> String,
+)
 
 /** Review detections already identify tracked objects; loading the detail pane is optional. */
 internal fun ReviewItem.activitySimilaritySeed(): ActivitySimilaritySeed? {

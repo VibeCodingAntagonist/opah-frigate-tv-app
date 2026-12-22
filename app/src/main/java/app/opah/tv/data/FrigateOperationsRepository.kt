@@ -4,6 +4,8 @@ import app.opah.tv.data.model.BatchExportRequest
 import app.opah.tv.data.model.BatchExportStart
 import app.opah.tv.data.model.ConnectionProfile
 import app.opah.tv.data.model.ExportIncident
+import app.opah.tv.data.model.EventMetadataField
+import app.opah.tv.data.model.SearchEvent
 import app.opah.tv.data.model.FrigateModes
 import app.opah.tv.data.model.FrigateUserProfile
 import app.opah.tv.data.model.IncidentDraft
@@ -23,6 +25,8 @@ data class ModeSwitchResult(
     val previousMode: String?,
     val activeMode: String?,
 )
+
+data class EventEditResult(val event: SearchEvent, val message: String)
 
 /** Generation-neutral, permission-aware entry point for 0.18 additions. */
 class FrigateOperationsRepository(
@@ -72,6 +76,61 @@ class FrigateOperationsRepository(
         }
         invalidateCapabilities(CapabilityInvalidationReason.MODE_CHANGED)
         return ModeSwitchResult(before.activeMode, verified)
+    }
+
+    suspend fun readEditableEvent(
+        profile: ConnectionProfile, rawVersion: String, username: String, original: SearchEvent,
+        authorized: () -> Boolean,
+    ): SearchEvent {
+        contract(rawVersion).require(FrigateContractOperation.EVENT_METADATA)
+        if (!authorized()) permissionDenied()
+        val user = api.refreshSession(profile)
+        if (user.username != username) permissionDenied()
+        requireAdmin(user)
+        requireCamera(user, original.camera)
+        if (!authorized()) permissionDenied()
+        return readMatchingEvent(profile, original, authorized)
+    }
+
+    suspend fun editEvent(
+        profile: ConnectionProfile, rawVersion: String, username: String, original: SearchEvent,
+        field: EventMetadataField, value: String, authorized: () -> Boolean,
+    ): EventEditResult {
+        val latest = readEditableEvent(profile, rawVersion, username, original, authorized)
+        if (field.value(latest) == value) return EventEditResult(latest, "The saved value already matches")
+        if (field.value(latest) != field.value(original)) {
+            return EventEditResult(latest, "This value changed in Frigate. Open the editor to review it")
+        }
+        if (!authorized()) permissionDenied()
+        var writeFailure: Exception? = null
+        try {
+            api.setEventMetadata(profile, original.id, field, value)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            writeFailure = error
+        }
+        // Plate and sublabel changes can reach the event after the server acknowledges them.
+        var current = latest
+        repeat(6) { attempt ->
+            if (attempt > 0) verificationDelay()
+            current = readMatchingEvent(profile, original, authorized)
+            if (field.value(current) == value) return EventEditResult(current, "Saved in Frigate")
+            if (field.value(current) != field.value(original)) {
+                return EventEditResult(current, "Frigate has a different value. Open the editor to review it")
+            }
+        }
+        writeFailure?.let { throw it }
+        return EventEditResult(current, "Frigate has not confirmed this change. Open the editor to check again")
+    }
+
+    private suspend fun readMatchingEvent(profile: ConnectionProfile, original: SearchEvent, authorized: () -> Boolean): SearchEvent {
+        if (!authorized()) permissionDenied()
+        val event = baseParsers.parseSearchEvents(api.getEventForEdit(profile, original.id), requireClipEvidence = true).singleOrNull {
+            it.id == original.id && it.camera == original.camera && it.startTime == original.startTime
+        } ?: throw invalidOperation("This activity item is no longer available")
+        if (!authorized()) permissionDenied()
+        return event.copy(matchedScope = original.matchedScope)
     }
 
     suspend fun startMotionSearch(

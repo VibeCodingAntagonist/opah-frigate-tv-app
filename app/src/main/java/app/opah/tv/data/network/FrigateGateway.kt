@@ -9,8 +9,106 @@ import app.opah.tv.data.model.RecordingExport
 import app.opah.tv.data.model.BatchExportRequest
 import app.opah.tv.data.model.IncidentDraft
 import app.opah.tv.data.model.MotionSearchRequest
+import kotlinx.serialization.json.JsonObject
 
 interface FrigateGateway {
+    suspend fun createClassifier(profile: ConnectionProfile, name: String, definition: JsonObject): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.CLASSIFIER_TRAINING)
+    suspend fun collectClassifierExamples(profile: ConnectionProfile, kind: String, fields: JsonObject): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.CLASSIFIER_TRAINING)
+    suspend fun getClassifierDataset(profile: ConnectionProfile, model: String, candidates: Boolean): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.CLASSIFIER_TRAINING)
+    suspend fun getClassifierPicture(profile: ConnectionProfile, model: String, category: String?, file: String): ByteArray =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.CLASSIFIER_TRAINING)
+    suspend fun labelClassifierPicture(profile: ConnectionProfile, model: String, category: String?, file: String, label: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.CLASSIFIER_TRAINING)
+    suspend fun startClassifierTraining(profile: ConnectionProfile, model: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.CLASSIFIER_TRAINING)
+    suspend fun getClassifierWorkerState(profile: ConnectionProfile, model: String): String? =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.CLASSIFIER_TRAINING)
+    suspend fun getFaces(profile: ConnectionProfile): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.FACE_LIBRARY)
+    suspend fun getFaceImage(profile: ConnectionProfile, folder: String, file: String): ByteArray =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.FACE_LIBRARY)
+    suspend fun updateFaceSample(profile: ConnectionProfile, folder: String, file: String, destination: String?): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.FACE_LIBRARY)
+    suspend fun reprocessFaceSample(profile: ConnectionProfile, file: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.FACE_LIBRARY)
+    suspend fun getConfigurationStreamNames(profile: ConnectionProfile): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SERVER_CONFIGURATION)
+    suspend fun getSavedConfiguration(profile: ConnectionProfile): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SERVER_CONFIGURATION)
+    suspend fun setConfigurationFields(profile: ConnectionProfile, data: kotlinx.serialization.json.JsonObject): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SERVER_CONFIGURATION)
+    suspend fun setCameraRole(profile: ConnectionProfile, name: String, cameras: Set<String>?): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SERVER_CONFIGURATION)
+    suspend fun writeModeDefinition(profile: ConnectionProfile, fields: JsonObject): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SERVER_CONFIGURATION)
+    suspend fun writeCameraMotionMask(profile: ConnectionProfile, camera: String, id: String, mask: kotlinx.serialization.json.JsonElement): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SERVER_CONFIGURATION)
+    suspend fun writeCameraObjectMask(profile: ConnectionProfile, camera: String, label: String?, id: String, mask: kotlinx.serialization.json.JsonElement): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SERVER_CONFIGURATION)
+    suspend fun writeCameraZone(profile: ConnectionProfile, camera: String, id: String, fields: kotlinx.serialization.json.JsonElement): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SERVER_CONFIGURATION)
+    suspend fun createLocalAccount(profile: ConnectionProfile, username: String, password: String, role: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.LOCAL_ACCOUNTS)
+    suspend fun setLocalPassword(profile: ConnectionProfile, username: String, password: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.LOCAL_ACCOUNTS)
+    suspend fun deleteLocalAccount(profile: ConnectionProfile, username: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.LOCAL_ACCOUNTS)
+    suspend fun getChatTools(profile: ConnectionProfile): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.CHAT)
+    fun chatLines(profile: ConnectionProfile, payload: String): kotlinx.coroutines.flow.Flow<String> =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.CHAT)
+    suspend fun getVisualWatch(profile: ConnectionProfile): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.VISUAL_WATCH)
+    suspend fun startVisualWatch(profile: ConnectionProfile, draft: app.opah.tv.data.CameraWatchDraft): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.VISUAL_WATCH)
+    suspend fun stopVisualWatch(profile: ConnectionProfile): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.VISUAL_WATCH)
+    suspend fun startPresetExport(profile: ConnectionProfile, camera: String, start: Double, end: Double, name: String,
+        preset: app.opah.tv.data.NamedExportPreset): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.TIME_LAPSE_EXPORT)
+    suspend fun submitHistoryFrame(profile: ConnectionProfile, camera: String, epochMillis: Long): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.PLUS_FRAME_SUBMISSION)
+    suspend fun getHistoryTracking(profile: ConnectionProfile, camera: String, from: Double, until: Double): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.HISTORY_TRACKING)
+    suspend fun getReplayStatus(profile: ConnectionProfile): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.DEBUG_REPLAY)
+    suspend fun startRecordingReplay(profile: ConnectionProfile, camera: String, start: Long, end: Long): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.DEBUG_REPLAY)
+    suspend fun startClipReplay(profile: ConnectionProfile, clipId: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.DEBUG_REPLAY)
+    suspend fun stopReplay(profile: ConnectionProfile): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.DEBUG_REPLAY)
+    suspend fun getReplayFrame(profile: ConnectionProfile, camera: String, overlays: Set<app.opah.tv.data.ReplayOverlay>): ByteArray =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.DEBUG_REPLAY)
+    suspend fun getAccountConfiguration(profile: ConnectionProfile): String = getConfig(profile)
+
+    suspend fun removeCameraKeepingExports(profile: ConnectionProfile, camera: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SERVER_CONFIGURATION)
+    suspend fun getSemanticTriggerNames(profile: ConnectionProfile, camera: String): Set<String> =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SEMANTIC_TRIGGERS)
+    suspend fun createSemanticReference(profile: ConnectionProfile, camera: String, id: String, seed: JsonObject): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SEMANTIC_TRIGGERS)
+    suspend fun updateSemanticReference(profile: ConnectionProfile, camera: String, id: String, seed: JsonObject): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SEMANTIC_TRIGGERS)
+    suspend fun removeSemanticReference(profile: ConnectionProfile, camera: String, id: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SEMANTIC_TRIGGERS)
+    suspend fun removeSemanticRule(profile: ConnectionProfile, camera: String, id: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SEMANTIC_TRIGGERS)
+    suspend fun setSemanticTriggerFields(profile: ConnectionProfile, camera: String, name: String, fields: JsonObject): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.SEMANTIC_TRIGGERS)
+    suspend fun getLocalAccounts(profile: ConnectionProfile): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.LOCAL_ACCOUNTS)
+    suspend fun setLocalAccountRole(profile: ConnectionProfile, name: String, role: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.LOCAL_ACCOUNTS)
+    suspend fun getCurrentMediaScan(profile: ConnectionProfile): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.MEDIA_MAINTENANCE)
+    suspend fun getMediaScan(profile: ConnectionProfile, id: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.MEDIA_MAINTENANCE)
+    suspend fun startMediaScan(profile: ConnectionProfile, categories: Set<app.opah.tv.data.MediaCategory>, dry: Boolean): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.MEDIA_MAINTENANCE)
     suspend fun login(profile: ConnectionProfile, password: String): FrigateUserProfile
     suspend fun refreshSession(profile: ConnectionProfile): FrigateUserProfile
     suspend fun logout(profile: ConnectionProfile)
@@ -54,6 +152,11 @@ interface FrigateGateway {
         camera: String,
         timezone: String,
     ): String = throw UnsupportedOperationException("Recording summaries are not implemented by this gateway")
+    suspend fun getEventForEdit(profile: ConnectionProfile, id: String): String = getEventsByIds(profile, setOf(id))
+    suspend fun requestEventProcessing(profile: ConnectionProfile, id: String, kind: app.opah.tv.data.EventProcessingKind): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.EVENT_METADATA)
+    suspend fun setEventMetadata(profile: ConnectionProfile, id: String, field: app.opah.tv.data.model.EventMetadataField, value: String): String =
+        throw UnsupportedFrigateOperationException(FrigateContractOperation.EVENT_METADATA)
     suspend fun getExports(profile: ConnectionProfile): String =
         throw UnsupportedOperationException("Saved clips are not implemented by this gateway.")
     suspend fun startRecordingExport(
@@ -63,6 +166,13 @@ interface FrigateGateway {
         endTime: Double,
         name: String,
     ): String = throw UnsupportedOperationException("Saved clips are not implemented by this gateway.")
+    suspend fun startTimeLapseExport(
+        profile: ConnectionProfile,
+        camera: String,
+        startTime: Double,
+        endTime: Double,
+        name: String,
+    ): String = throw UnsupportedFrigateOperationException(FrigateContractOperation.TIME_LAPSE_EXPORT)
     suspend fun deleteExport(profile: ConnectionProfile, exportId: String): Unit =
         throw UnsupportedOperationException("Deleting saved recordings is not implemented by this gateway.")
     suspend fun deleteExports(profile: ConnectionProfile, exportIds: Set<String>): Unit =

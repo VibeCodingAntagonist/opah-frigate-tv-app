@@ -12,13 +12,37 @@ internal data class HomeAssistantRichPolicy(
     val pinConfigured: Boolean = false,
     val requirePinForAllActions: Boolean = false,
     val imageAuthority: String? = null,
+    val clips: Boolean = false,
+    val speech: Boolean = false,
 ) {
     fun requiresPin(action: HomeAssistantNotificationAction): Boolean =
         requirePinForAllActions || action.authenticationRequired
 
     fun canOfferAction(action: HomeAssistantNotificationAction): Boolean =
-        disclosure == HomeAssistantDisclosure.DETAILS && (!requiresPin(action) || pinConfigured)
+        disclosure == HomeAssistantDisclosure.DETAILS && (!requiresPin(action) || pinConfigured) &&
+            (action.local != HomeAssistantLocalAction.PLAY_CLIP || clips) &&
+            (action.local != HomeAssistantLocalAction.READ_ALOUD || speech)
+
+    fun canReadAutomatically(session: HomeAssistantSession, message: HomeAssistantMessage.Show, hour: Int) =
+        speech && disclosure == HomeAssistantDisclosure.DETAILS && !requirePinForAllActions &&
+            session.enabled && session.showDetails && session.speech.permitsAutomatic(hour) && message.spoken &&
+            message.actions.none { it.authenticationRequired }
+
+    /** Keep the sender's eligible actions in order. Never turn a wire action into a local player. */
+    fun buttons(session: HomeAssistantSession, message: HomeAssistantMessage.Show): List<HomeAssistantNotificationAction> {
+        val buttons = message.actions.filter { session.allowActions && it.local == null && canOfferAction(it) }.take(3).toMutableList()
+        fun add(label: String, action: HomeAssistantLocalAction) {
+            val local = HomeAssistantNotificationAction("", label, local = action)
+            if (buttons.size < 3 && canOfferAction(local)) buttons.add(local)
+        }
+        if (session.speech != HomeAssistantSpeech.OFF && message.spoken) add("Read aloud", HomeAssistantLocalAction.READ_ALOUD)
+        if (session.allowClips && message.video?.let(::isHomeAssistantClipPath) == true) add("Play clip", HomeAssistantLocalAction.PLAY_CLIP)
+        return buttons
+    }
 }
+
+private val clipPath = Regex("""/media/local/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[mM][pP]4""")
+internal fun isHomeAssistantClipPath(value: String) = value.length <= 512 && clipPath.matches(value)
 
 /** Message labels and camera hints never establish the origin or authority of attached media. */
 internal fun homeAssistantImageUrl(server: String, reference: String): HttpUrl? {

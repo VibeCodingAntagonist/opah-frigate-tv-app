@@ -36,20 +36,29 @@ internal class HomeAssistantApiClient(
         .callTimeout(5, TimeUnit.SECONDS).build()
 
     fun notificationActionCall(session: HomeAssistantSession, message: HomeAssistantMessage.Show,
-        action: HomeAssistantNotificationAction): Call {
+        action: HomeAssistantNotificationAction, reply: String? = null): Call {
+        require(action.local == null && action.id != "URI" && action.link == null)
+        require(if (action.isReply) validHomeAssistantReply(reply) else reply == null)
         val body = buildJsonObject {
             put("type", "fire_event")
             put("data", buildJsonObject {
                 put("event_type", "mobile_app_notification_action")
                 put("event_data", buildJsonObject {
                     put("action", action.id); put("tag", message.tag)
+                    if (reply != null) put("reply_text", reply)
                     if (message.actionData.isNotEmpty()) put("action_data", message.actionData)
                 })
             })
         }
+        val payload = body.toString().toRequestBody(JSON_TYPE)
         return actionClient.newCall(Request.Builder()
             .url(homeAssistantBaseUrl(session.server).haEndpoint("api/webhook/").newBuilder().addPathSegment(session.webhookId).build())
-            .post(body.toString().toRequestBody(JSON_TYPE)).build())
+            .post(object : okhttp3.RequestBody() {
+                override fun contentType() = payload.contentType()
+                override fun contentLength() = payload.contentLength()
+                override fun isOneShot() = true
+                override fun writeTo(sink: okio.BufferedSink) = payload.writeTo(sink)
+            }).build())
     }
 
     suspend fun sendNotificationAction(call: Call): Boolean = suspendCancellableCoroutine { continuation ->

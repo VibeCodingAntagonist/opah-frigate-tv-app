@@ -61,7 +61,7 @@ internal class HttpsLivePlayer(
         check(currentAccess()) { "Live access unavailable" }
         require(acceptsUri(uri.toHttpUrl()))
         attached = true
-        outputLease.attachment.target.attach(player, outputLease.attachment.generation)
+        with(outputLease.attachment) { target.attach(player, attemptId, generation) }
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, options.videoOnly).build()
         player.setMediaItem(MediaItem.Builder().setUri(uri).setMimeType("video/mp4").build())

@@ -330,6 +330,8 @@ data class PlaybackAttemptBudget(
     val releaseTimeoutMillis: Long = 2_000,
     val persistenceTimeoutMillis: Long = 3_000,
     val persistenceResolutionTimeoutMillis: Long = 5_000,
+    val rtspSelectedTrackFrameTimeoutMillis: Long = 12_000,
+    val earlyStableVideoProgressMillis: Long? = null,
 ) {
     init {
         require(maxCandidates in 8..32) {
@@ -346,9 +348,14 @@ data class PlaybackAttemptBudget(
             "Recovery backoff must fit within the total attempt duration"
         }
         require(firstFrameTimeoutMillis > 0) { "First-frame timeout must be positive" }
+        require(rtspSelectedTrackFrameTimeoutMillis > 0) { "RTSP selected track timeout must be positive" }
         require(stableDwellMillis > 0) { "Stable dwell must be positive" }
         require(stableProgressFreshnessMillis in 1..stableDwellMillis) {
             "Stable progress freshness must fit within the stable dwell"
+        }
+        require(earlyStableVideoProgressMillis == null ||
+            earlyStableVideoProgressMillis in stableProgressFreshnessMillis until stableDwellMillis) {
+            "Early verification must require sustained video progress within the stable dwell"
         }
         require(releaseTimeoutMillis > 0) { "Release timeout must be positive" }
         require(persistenceTimeoutMillis > 0) { "Persistence timeout must be positive" }
@@ -369,6 +376,7 @@ class PlaybackCompatibilityContext(
     val budget: PlaybackAttemptBudget = PlaybackAttemptBudget(),
     val resourcePolicy: PlaybackResourcePolicy = PlaybackResourcePolicy.defaultFor(identity.purpose),
     val modelVersion: Int = PLAYBACK_COMPATIBILITY_MODEL_VERSION,
+    val persistentSourceScope: CompatibilityIdentityKey? = null,
 ) {
     init {
         require(knownSources.size <= MAX_DISCOVERED_PLAYBACK_SOURCES) {
@@ -909,6 +917,7 @@ class PlaybackPlan private constructor(
     val budget: PlaybackAttemptBudget,
     val resourcePolicy: PlaybackResourcePolicy,
     val automaticAlternativeSources: Set<CompatibilityIdentityKey>,
+    val persistentSourceScope: CompatibilityIdentityKey?,
     val modelVersion: Int = PLAYBACK_COMPATIBILITY_MODEL_VERSION,
 ) {
     val candidates: List<PlaybackCandidate> = frozenList(candidates)
@@ -939,6 +948,7 @@ class PlaybackPlan private constructor(
             budget: PlaybackAttemptBudget,
             resourcePolicy: PlaybackResourcePolicy,
             authorizedSources: List<KnownPlaybackSource>,
+            persistentSourceScope: CompatibilityIdentityKey? = null,
         ): PlaybackPlan {
             candidates.forEach { candidate ->
                 val source = authorizedSources.firstOrNull {
@@ -968,6 +978,7 @@ class PlaybackPlan private constructor(
                 snapshotRouteId = snapshotRouteId,
                 budget = budget,
                 resourcePolicy = resourcePolicy,
+                persistentSourceScope = persistentSourceScope,
                 automaticAlternativeSources = Collections.unmodifiableSet(authorizedSources
                     .filter { it.automaticAlternativeAllowed && it.available }.map { it.persistenceScope }.toSet()),
             )
@@ -1064,6 +1075,7 @@ enum class PlaybackDiagnosticCode {
     LATE_CALLBACK,
     LATE_FIRST_FRAME,
     FIRST_FRAME_TIMEOUT,
+    FIRST_FRAME_AFTER_TRACK_SELECTION_TIMEOUT,
     VIDEO_PROGRESS_STALLED,
     AUDIO_PROGRESS_MISSING,
     RELEASE_FAILED,
@@ -1118,6 +1130,8 @@ data class PlaybackAttempt(
     val videoProgressEventCount: Int = 0,
     val audioProgressEventCount: Int = 0,
     val decoderEvidence: PlaybackDecoderEvidence = PlaybackDecoderEvidence.UNKNOWN,
+    val rtspVideoTrackSelected: Boolean = false,
+    val continuousVideoProgressSinceMillis: Long? = null,
 ) {
     init {
         require(startedElapsedMillis >= 0) { "Attempt start must not be negative" }
@@ -1207,6 +1221,7 @@ sealed interface PlaybackResult {
 
 enum class PersistenceFailureReason {
     SESSION_ONLY_CONNECTION,
+    SESSION_ONLY_FALLBACK,
     WRITE_FAILED,
     TIMED_OUT,
     CANCELLED_BEFORE_COMMIT,
@@ -1231,6 +1246,11 @@ sealed interface PlaybackCommand {
         val attemptId: PlaybackAttemptId,
         val notBeforeElapsedMillis: Long,
         val totalDeadlineElapsedMillis: Long,
+    ) : PlaybackCommand
+
+    data class AwaitFirstFrame(
+        val attemptId: PlaybackAttemptId,
+        val notBeforeElapsedMillis: Long,
     ) : PlaybackCommand
 
     data class AwaitReleaseDeadline(
@@ -1313,6 +1333,12 @@ sealed interface PlaybackEvent {
         val attemptId: PlaybackAttemptId,
         override val elapsedMillis: Long,
         val decoderEvidence: PlaybackDecoderEvidence = PlaybackDecoderEvidence.UNKNOWN,
+        val rtspFirstFrameLeadMillis: Long = 0,
+    ) : PlaybackEvent
+
+    data class RtspVideoTrackSelected(
+        val attemptId: PlaybackAttemptId,
+        override val elapsedMillis: Long,
     ) : PlaybackEvent
 
     data class VideoProgress(

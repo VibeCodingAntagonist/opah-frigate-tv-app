@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -43,6 +44,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -317,7 +320,7 @@ fun OpahApp(
                     ?.let(viewModel::playAutomatic)
                 StartupTargetKind.SAVED_VIEW -> state.settings.savedCameraViews
                     .firstOrNull { it.id == target.value }
-                    ?.let { view -> viewModel.openCameraGroup(view.name, view.cameraNames) }
+                    ?.let { view -> viewModel.openCameraGroup(view.name, view.cameraNames, view.id) }
                 StartupTargetKind.CAMERA_GROUP -> startupSnapshot.cameraGroups
                     .firstOrNull { it.name == target.value }
                     ?.let { group -> viewModel.openCameraGroup(group.displayName, group.cameraNames) }
@@ -397,13 +400,40 @@ fun OpahApp(
                     }
                 }
                 val historySaveKey = playbackRequest.recordingSaveKey
-                PlaybackScreen(
+                val closePlayback = {
+                    destinationName = returnDestinationName
+                    restoreFocusKey = playbackReturnFocusKey
+                    playbackReturnFocusKey = null
+                    viewModel.closePlayback()
+                }
+                val profile = state.activeProfile
+                if (profile?.proxyId != null && playbackRequest.httpsLiveRequestId != null) {
+                    val host = androidx.activity.compose.LocalActivity.current as androidx.activity.ComponentActivity
+                    BackHandler(onBack = closePlayback)
+                    key(app.opah.tv.playback.playbackSurfaceKey(playbackRequest)) {
+                        AndroidView(
+                            factory = {
+                                app.opah.tv.ui.views.NativePlaybackSurface(
+                                    activity = host,
+                                    request = playbackRequest,
+                                    preferRtpTcp = state.settings.preferRtpTcp,
+                                    startMuted = state.settings.startLiveMuted,
+                                    onClose = closePlayback,
+                                    prepareHttpLive = viewModel::prepareAuthenticatedHttpLive,
+                                )
+                            },
+                            onRelease = { it.close() },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else PlaybackScreen(
                     request = playbackRequest,
-                    onBack = {
-                        destinationName = returnDestinationName
-                        restoreFocusKey = playbackReturnFocusKey
-                        playbackReturnFocusKey = null
-                        viewModel.closePlayback()
+                    onBack = closePlayback,
+                    recordedPlayerFactory = profile?.takeIf { it.proxyId != null }?.let { active ->
+                        { context, software ->
+                            val container = (context.applicationContext as app.opah.tv.OpahApplication).container
+                            app.opah.tv.playback.RecordedPlayerFactory.create(context, container.proxyConnections.client(active), software)
+                        }
                     },
                     onSessionExpired = viewModel::sessionExpired,
                     preferRtpTcp = state.settings.preferRtpTcp,
@@ -1089,6 +1119,7 @@ fun OpahApp(
                                 )
 
                                 SettingsPage.PRIVACY, SettingsPage.PRIVACY_PIN, SettingsPage.PRIVACY_AREAS,
+                                SettingsPage.PRIVACY_GUEST,
                                 SettingsPage.PRIVACY_CAMERAS -> PrivacySettingsScreen(
                                     state = state,
                                     onSetupPin = viewModel::setupLocalPin,

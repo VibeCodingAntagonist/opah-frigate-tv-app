@@ -10,6 +10,7 @@ import java.util.LinkedHashSet
 internal interface Media3VideoOutputTarget {
     fun attach(
         player: Player,
+        attemptId: PlaybackAttemptId,
         outputGeneration: Long,
     )
 
@@ -54,13 +55,15 @@ internal class BoundedMedia3VideoOutputRegistry(
     private val lock = Any()
     private var registration: RegistrationRecord? = null
     private var activeAttachment: Media3VideoOutputAttachment? = null
+    private var groupOwner: Any? = null
+    private val groupOutputs = mutableSetOf<Media3VideoOutputAttachment>()
     private val releasedAttachments = LinkedHashSet<AttachmentIdentity>()
     private var nextGeneration = 1L
     private var generationExhausted = false
 
     // Adapted from Goofyschooler's PR #18; retain exclusive ownership through teardown.
     override fun acquireExclusive(target: Media3VideoOutputTarget, attemptId: PlaybackAttemptId): ExclusiveVideoOutputLease? = synchronized(lock) {
-        if (registration != null || activeAttachment != null) return@synchronized null
+        if (registration != null || activeAttachment != null || groupOwner != null) return@synchronized null
         val registrationGeneration = allocateGenerationLocked() ?: return@synchronized null
         val attachmentGeneration = allocateGenerationLocked() ?: return@synchronized null
         val record = RegistrationRecord(registrationGeneration, target)
@@ -75,9 +78,24 @@ internal class BoundedMedia3VideoOutputRegistry(
         }
     }
 
+    /** A group owns several distinct views. Single-camera owners always have exclusive output. */
+    fun acquireGroup(owner: Any, target: Media3VideoOutputTarget, attempt: PlaybackAttemptId): ExclusiveVideoOutputLease? = synchronized(lock) {
+        if (registration != null || activeAttachment != null || groupOutputs.size >= 4 ||
+            groupOwner != null && groupOwner !== owner || groupOutputs.any { it.target === target || it.attemptId == attempt }) return@synchronized null
+        val generation = allocateGenerationLocked() ?: return@synchronized null
+        val attachment = Media3VideoOutputAttachment(attempt, generation, target)
+        groupOwner = owner
+        groupOutputs.add(attachment)
+        ExclusiveVideoOutputLease(attachment) {
+            synchronized(lock) {
+                groupOutputs.remove(attachment).also { if (groupOutputs.isEmpty()) groupOwner = null }
+            }
+        }
+    }
+
     override fun register(target: Media3VideoOutputTarget): Media3VideoOutputRegistrationResult =
         synchronized(lock) {
-        if (activeAttachment != null) {
+        if (activeAttachment != null || groupOwner != null) {
             return@synchronized Media3VideoOutputRegistrationResult.RejectedClaimed
         }
         val generation = allocateGenerationLocked()
@@ -219,7 +237,7 @@ internal data class Media3VideoOutputRegistrySnapshot(
 
 /** Default process instance; composition may inject another bounded instance for deterministic tests. */
 internal object ProcessMedia3VideoOutputRegistry {
-    val instance: Media3VideoOutputRegistry = BoundedMedia3VideoOutputRegistry()
+    val instance = BoundedMedia3VideoOutputRegistry()
 }
 
 private data class AttachmentIdentity(

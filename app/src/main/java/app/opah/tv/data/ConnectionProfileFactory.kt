@@ -17,6 +17,7 @@ object ConnectionProfileFactory {
         rtspHostOverride: String? = null,
         rtspPort: Int = 8554,
         withoutSignIn: Boolean = false,
+        proxyId: String? = null,
     ): Result<ConnectionProfile> = runCatching {
         require(rtspPort in 1..65535) { "RTSP port must be between 1 and 65535." }
 
@@ -36,7 +37,10 @@ object ConnectionProfileFactory {
         require(parsed.username.isEmpty() && parsed.password.isEmpty()) {
             "Do not embed credentials in the Frigate URL."
         }
-        val noSignIn = parsed.port == 5000 || withoutSignIn
+        require(proxyId == null || (parsed.isHttps && parsed.port != 5000)) {
+            "Proxy sign-in requires a secure HTTPS address"
+        }
+        val noSignIn = parsed.port == 5000 || withoutSignIn || (proxyId != null && username.isBlank())
         require(username.isNotBlank() || noSignIn) {
             "Enter your Frigate username or choose Connect without signing in."
         }
@@ -65,6 +69,7 @@ object ConnectionProfileFactory {
             rtspHostOverride = hostOverride,
             rtspPort = rtspPort,
             withoutSignIn = noSignIn,
+            proxyId = proxyId,
         )
     }
 }

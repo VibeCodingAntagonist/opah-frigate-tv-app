@@ -3,7 +3,20 @@
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.CREATE_DOCUMENT" />
+            <category android:name="android.intent.category.OPENABLE" />
+            <data android:mimeType="application/zip" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -77,6 +90,7 @@
              MainActivity's request callback; lint cannot follow that indirection. -->
 
         <activity android:name=".homeassistant.android.HomeAssistantActionActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize"
             android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true" />
         <receiver android:name=".homeassistant.android.HomeAssistantNoticeDismissReceiver" android:exported="false" />
         <activity

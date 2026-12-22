@@ -12,6 +12,7 @@ import app.opah.tv.data.model.FrigatePerformanceSummary
 import app.opah.tv.data.model.RecordingStorageVolume
 import app.opah.tv.data.model.LiveStreamOption
 import app.opah.tv.data.model.MotionActivity
+import app.opah.tv.data.model.MotionPreviewSegment
 import app.opah.tv.data.model.RecordingHourSummary
 import app.opah.tv.data.model.RecordingSegment
 import app.opah.tv.data.model.RecordingExport
@@ -24,6 +25,7 @@ import app.opah.tv.data.model.ReviewSeverity
 import app.opah.tv.data.model.RealtimeReviewItem
 import app.opah.tv.data.model.RealtimeReviewUpdate
 import app.opah.tv.data.model.SearchEvent
+import app.opah.tv.data.model.EventSearchScope
 import app.opah.tv.data.model.StreamMetadata
 import app.opah.tv.data.model.TemperatureReading
 import app.opah.tv.data.model.VideoCodec
@@ -52,7 +54,13 @@ class FrigateJsonParsers(
 
     fun parseConfiguredCameraNames(configJson: String): Set<String> {
         val root = json.parseToJsonElement(configJson).jsonObject
-        return root.obj("cameras")?.keys.orEmpty()
+        val cameras = root.obj("cameras") ?: return emptySet()
+        return cameras.keys.filterNotTo(linkedSetOf()) { name ->
+            name.startsWith(REPLAY_CAMERA_PREFIX) && (cameras[name] as? JsonObject)
+                ?.obj("ffmpeg")?.get("inputs")?.let { it as? JsonArray }?.any { input ->
+                    (input as? JsonObject)?.string("path") == "/media/frigate/clips/replay/$name.mp4"
+                } == true
+        }
     }
 
     fun parsePtzConfiguredCameraNames(configJson: String): Set<String> {
@@ -153,6 +161,10 @@ class FrigateJsonParsers(
                     ?: humanize(name),
                 order = camera.obj("ui")?.int("order") ?: Int.MAX_VALUE,
                 streams = options,
+                tracking = camera.obj("detect")?.let { detect ->
+                    app.opah.tv.data.model.CameraTrackingConfig(detect.int("width"), detect.int("height"),
+                        detect.int("fps") ?: 5, detect.int("annotation_offset") ?: 0)
+                },
             )
         }.filter { camera ->
             val raw = cameraObject[camera.name] as? JsonObject
@@ -257,7 +269,7 @@ class FrigateJsonParsers(
         )
     }
 
-    fun parseSearchEvents(rawJson: String): List<SearchEvent> {
+    fun parseSearchEvents(rawJson: String, requireClipEvidence: Boolean = false): List<SearchEvent> {
         val array = json.parseToJsonElement(rawJson) as? JsonArray ?: return emptyList()
         return array.mapNotNull { element ->
             val event = element as? JsonObject ?: return@mapNotNull null
@@ -281,7 +293,14 @@ class FrigateJsonParsers(
                 averageEstimatedSpeed = event.double("average_estimated_speed")
                     ?: event.obj("data")?.double("average_estimated_speed"),
                 attributes = event.obj("data").stringList("attributes"),
-                hasClip = event.bool("has_clip") ?: true,
+                hasClip = event.bool("has_clip") ?: !requireClipEvidence,
+                hasSnapshot = event.bool("has_snapshot") == true,
+                objectType = event.obj("data")?.string("type"),
+                matchedScope = when (event.string("search_source")) {
+                    "thumbnail" -> EventSearchScope.IMAGES
+                    "description" -> EventSearchScope.DESCRIPTIONS
+                    else -> null
+                },
             )
         }.distinctBy(SearchEvent::id)
     }
@@ -330,6 +349,26 @@ class FrigateJsonParsers(
         }.sortedBy(RecordingSegment::startTime)
     }
 
+    fun parseMotionPreviews(rawJson: String): List<MotionPreviewSegment> {
+        val rows = json.parseToJsonElement(rawJson) as? JsonArray ?: return emptyList()
+        return rows.mapNotNull { element ->
+            val row = element as? JsonObject ?: return@mapNotNull null
+            val start = row.double("start_time")?.takeIf(Double::isFinite) ?: return@mapNotNull null
+            val end = row.double("end_time")?.takeIf(Double::isFinite) ?: return@mapNotNull null
+            if (end <= start) return@mapNotNull null
+            val cells = (row["motion_heatmap"] as? JsonObject)?.let { values ->
+                buildMap<Int, Double> {
+                    for ((key, value) in values) {
+                        val index = key.toIntOrNull() ?: continue
+                        val level = (value as? JsonPrimitive)?.doubleOrNull ?: continue
+                        if (index in 0 until 256 && level.isFinite() && level > 0) put(index, level)
+                    }
+                }
+            }
+            MotionPreviewSegment(start, end, cells)
+        }.sortedBy(MotionPreviewSegment::start)
+    }
+
     fun parseRecordingStorageVolume(rawJson: String): RecordingStorageVolume? {
         val root = json.parseToJsonElement(rawJson) as? JsonObject ?: return null
         val storage = root.obj("service")?.obj("storage") ?: return null
@@ -362,6 +401,7 @@ class FrigateJsonParsers(
     fun parseRecordingExports(
         rawJson: String,
         allowedCameras: Set<String>,
+        requireProgressFlag: Boolean = false,
     ): List<RecordingExport> {
         val root = runCatching { json.parseToJsonElement(rawJson) as? JsonArray }.getOrNull()
             ?: return emptyList()
@@ -378,7 +418,7 @@ class FrigateJsonParsers(
                 createdAt = date,
                 videoPath = videoPath,
                 thumbnailPath = item.string("thumb_path")?.takeIf(String::isNotBlank),
-                inProgress = item.bool("in_progress") ?: false,
+                inProgress = item.bool("in_progress") ?: if (requireProgressFlag) return@mapNotNull null else false,
                 incidentId = sequenceOf("export_case_id", "export_case")
                     .mapNotNull { key -> item.string(key) }
                     .firstOrNull(String::isNotBlank),

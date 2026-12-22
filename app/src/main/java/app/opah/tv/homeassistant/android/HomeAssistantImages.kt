@@ -6,6 +6,7 @@ import androidx.core.graphics.scale
 import app.opah.tv.homeassistant.HomeAssistantImageDisclosure
 import app.opah.tv.homeassistant.HomeAssistantSession
 import app.opah.tv.homeassistant.homeAssistantImageUrl
+import app.opah.tv.homeassistant.isHomeAssistantClipPath
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -28,7 +29,7 @@ internal class HomeAssistantImages(client: OkHttpClient) {
         if (disclosure == HomeAssistantImageDisclosure.NONE) return null
         val url = homeAssistantImageUrl(session.server, reference) ?: return null
         val bytes = read(client.newCall(Request.Builder().url(url).header("Authorization", "Bearer ${session.accessToken}")
-            .header("Cache-Control", "no-store").build())) ?: return null
+            .header("Cache-Control", "no-store").build()), setOf("image/png", "image/jpeg"), 2_097_152L) ?: return null
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -48,24 +49,38 @@ internal class HomeAssistantImages(client: OkHttpClient) {
         } catch (_: Exception) { null } finally { bytes.fill(0) }
     }
 
-    private suspend fun read(call: Call): ByteArray? = suspendCancellableCoroutine { continuation ->
+    suspend fun fetchClip(session: HomeAssistantSession, reference: String, allowed: () -> Boolean): ByteArray? {
+        if (!isHomeAssistantClipPath(reference) || !allowed()) return null
+        val url = homeAssistantImageUrl(session.server, reference) ?: return null
+        val guarded = client.newBuilder().callTimeout(12, TimeUnit.SECONDS).addNetworkInterceptor { chain ->
+            if (!allowed() || chain.request().url != url) throw IOException("Clip unavailable")
+            chain.proceed(chain.request())
+        }.build()
+        val call = guarded.newCall(Request.Builder().url(url).header("Authorization", "Bearer ${session.accessToken}")
+            .header("Cache-Control", "no-store").header("Accept", "video/mp4").build())
+        val bytes = read(call, setOf("video/mp4"), 8_388_608L) ?: return null
+        if (allowed()) return bytes
+        bytes.fill(0)
+        return null
+    }
+
+    private suspend fun read(call: Call, types: Set<String>, limit: Long): ByteArray? = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) { if (continuation.isActive) continuation.resume(null) }
             override fun onResponse(call: Call, response: Response) {
                 val bytes = runCatching { response.use {
-                    if (!it.isSuccessful || it.body.contentType()?.let { type -> "${type.type}/${type.subtype}" } !in setOf("image/png", "image/jpeg") ||
-                        it.body.contentLength() > MAX_BYTES) return@use null
+                    if (!it.isSuccessful || it.body.contentType()?.let { type -> "${type.type}/${type.subtype}" } !in types ||
+                        it.body.contentLength() > limit) return@use null
                     val buffer = Buffer()
                     val source = it.body.source()
-                    while (buffer.size <= MAX_BYTES) {
-                        if (source.read(buffer, minOf(8_192, MAX_BYTES + 1 - buffer.size)) == -1L) break
+                    while (buffer.size <= limit) {
+                        if (source.read(buffer, minOf(8_192, limit + 1 - buffer.size)) == -1L) break
                     }
-                    if (buffer.size > MAX_BYTES) { buffer.clear(); null } else buffer.readByteArray()
+                    if (buffer.size > limit) { buffer.clear(); null } else buffer.readByteArray()
                 } }.getOrNull()
                 if (continuation.isActive) continuation.resume(bytes) else bytes?.fill(0)
             }
         })
     }
-    private companion object { const val MAX_BYTES = 2_097_152L }
 }

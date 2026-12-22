@@ -26,9 +26,9 @@ internal fun homeAssistantRichPolicy(snapshot: PrivacySnapshot, hasFrigateProfil
         evidence.role in setOf(CameraRoleEvidence.ADMINISTRATOR, CameraRoleEvidence.VIEWER) && evidence.configuredCameraIds != null &&
         evidence.allowedCameraIds == evidence.configuredCameraIds && snapshot.allowedCameraIds == evidence.allowedCameraIds
     val mediaScopes = setOf(PinScope.PRIVATE_CAMERAS, PinScope.ACTIVITY_HISTORY_SEARCH, PinScope.CLIPS_AND_INCIDENTS)
-    val image = if (!allCameras || snapshot.privateCameraIds.isNotEmpty() || snapshot.protectedScopes.any(mediaScopes::contains) ||
-        snapshot.cameraNotificationDisclosure.isNotEmpty() || snapshot.ownerRecognitionDisclosure != RecognitionDisclosure.SHOW_ALL
-    ) HomeAssistantImageDisclosure.NONE else when (snapshot.globalNotificationDisclosure) {
+    val mediaAllowed = allCameras && snapshot.privateCameraIds.isEmpty() && snapshot.protectedScopes.none(mediaScopes::contains) &&
+        snapshot.cameraNotificationDisclosure.isEmpty() && snapshot.ownerRecognitionDisclosure == RecognitionDisclosure.SHOW_ALL
+    val image = if (!mediaAllowed) HomeAssistantImageDisclosure.NONE else when (snapshot.globalNotificationDisclosure) {
         NotificationDisclosure.FULL_PREVIEW -> HomeAssistantImageDisclosure.FULL
         NotificationDisclosure.BLURRED_PREVIEW -> HomeAssistantImageDisclosure.BLURRED
         else -> HomeAssistantImageDisclosure.NONE
@@ -43,5 +43,9 @@ internal fun homeAssistantRichPolicy(snapshot: PrivacySnapshot, hasFrigateProfil
         pinConfigured = snapshot.pinConfigured,
         requirePinForAllActions = protected,
         imageAuthority = authority,
+        speech = mediaAllowed,
+        // A separate, explicit playback choice on HA-only TVs never enables automatic previews.
+        clips = image == HomeAssistantImageDisclosure.FULL ||
+            haOnly && mediaAllowed && snapshot.globalNotificationDisclosure == NotificationDisclosure.TEXT_ONLY,
     )
 }

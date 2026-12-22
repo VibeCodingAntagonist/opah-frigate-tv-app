@@ -25,7 +25,8 @@ internal fun ConnectionProfile.compatibilityIdentityComponents(): Map<String, St
         "rtsp_port" to rtspPort.toString(),
     )
     // Keep legacy bindings stable while separating access modes on the same address.
-    return if (withoutSignIn != isDefaultFrigateInternalPort(apiBaseUrl)) {
+    val mode = if (withoutSignIn != isDefaultFrigateInternalPort(apiBaseUrl)) {
         components + ("without_sign_in" to withoutSignIn.toString())
     } else components
+    return proxyId?.let { mode + ("proxy_id" to it) } ?: mode
 }

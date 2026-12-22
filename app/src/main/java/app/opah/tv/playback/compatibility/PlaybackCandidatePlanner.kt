@@ -5,6 +5,7 @@ class PlaybackCandidatePlanner {
     fun plan(
         context: PlaybackCompatibilityContext,
         knownGood: StoredPlaybackStrategy? = null,
+        temporaryFirstSource: CompatibilityIdentityKey? = null,
     ): PlaybackPlan {
         val sources = context.knownSources
             .asSequence()
@@ -25,7 +26,9 @@ class PlaybackCandidatePlanner {
             }
         }
 
-        val canonicalKnownGood = canonicalKnownGood(context, sources, knownGood)
+        val canonicalKnownGood = canonicalKnownGood(context, sources, knownGood?.takeIf {
+            context.persistentSourceScope == null || it.record.sourceScope == context.persistentSourceScope
+        })
         val primarySource = sources.firstOrNull()
         fun baseline(source: KnownPlaybackSource): PlaybackCandidate =
             candidate(
@@ -48,6 +51,7 @@ class PlaybackCandidatePlanner {
         // later source. One candidate may satisfy several reservations through key de-duplication.
         // The bounded pass intentionally avoids reserving cross-products of source, transport,
         // decoder, and audio variants; those combinations are added only if budget remains.
+        sources.firstOrNull { it.persistenceScope == temporaryFirstSource }?.let { add(baseline(it)) }
         canonicalKnownGood?.let(::add)
         primaryBaseline?.let(::add)
         canonicalKnownGood
@@ -194,6 +198,7 @@ class PlaybackCandidatePlanner {
             budget = context.budget,
             resourcePolicy = context.resourcePolicy,
             authorizedSources = sources,
+            persistentSourceScope = context.persistentSourceScope,
         )
     }
 

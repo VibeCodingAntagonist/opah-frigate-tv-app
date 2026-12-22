@@ -43,6 +43,8 @@ internal class DataStorePrivacyPolicyStore(context: Context) : PrivacyPolicyStor
                 preferences[START_IN_GUEST_MODE] = policy.startInGuestMode
                 preferences[PRIVATE_CAMERA_IDS] = policy.privateCameraIds
                 preferences[GUEST_MODE_FRIGATE_MODES] = policy.guestModeFrigateModes
+                preferences[GUEST_CAMERAS] = policy.guestCameraIds
+                policy.guestAccount?.let { preferences[GUEST_ACCOUNT] = it }
                 preferences[OWNER_RECOGNITION] = policy.ownerRecognitionDisclosure.name
                 preferences[GUEST_RECOGNITION] = policy.guestRecognitionDisclosure.name
                 preferences[GLOBAL_NOTIFICATION] = policy.globalNotificationDisclosure.name
@@ -66,11 +68,14 @@ internal class DataStorePrivacyPolicyStore(context: Context) : PrivacyPolicyStor
                 PrivacyPolicyStoreRead.Corrupt
             }
         }
-        if (version != LocalPrivacyPolicy.CURRENT_FORMAT_VERSION.toLong()) {
+        if (version != 1L && version != LocalPrivacyPolicy.CURRENT_FORMAT_VERSION.toLong()) {
             return PrivacyPolicyStoreRead.Corrupt
         }
         val policy = LocalPrivacyPolicy(
             formatVersion = version.toInt(),
+            guestCameraIds = if (version == 1L) emptySet() else preferences[GUEST_CAMERAS]?.toSet()
+                ?: return PrivacyPolicyStoreRead.Corrupt,
+            guestAccount = if (version == 1L) null else preferences[GUEST_ACCOUNT],
             epoch = preferences[EPOCH] ?: return PrivacyPolicyStoreRead.Corrupt,
             guestModeActive = preferences[GUEST_MODE_ACTIVE] ?: return PrivacyPolicyStoreRead.Corrupt,
             startInGuestMode = preferences[START_IN_GUEST_MODE] ?: return PrivacyPolicyStoreRead.Corrupt,
@@ -91,7 +96,9 @@ internal class DataStorePrivacyPolicyStore(context: Context) : PrivacyPolicyStor
                 ?.let { encoded -> NotificationDisclosure.entries.singleOrNull { it.name == encoded } }
                 ?: return PrivacyPolicyStoreRead.Corrupt,
         )
-        return if (policy.isValid()) {
+        val checked = if (version == 1L) policy.copy(formatVersion = LocalPrivacyPolicy.CURRENT_FORMAT_VERSION,
+            guestModeActive = false, startInGuestMode = false) else policy
+        return if (checked.isValid()) {
             PrivacyPolicyStoreRead.Available(policy)
         } else {
             PrivacyPolicyStoreRead.Corrupt
@@ -102,6 +109,8 @@ internal class DataStorePrivacyPolicyStore(context: Context) : PrivacyPolicyStor
         val FORMAT_VERSION = longPreferencesKey("format_version")
         val EPOCH = longPreferencesKey("privacy_epoch")
         val GUEST_MODE_ACTIVE = booleanPreferencesKey("guest_mode_active")
+        val GUEST_CAMERAS = stringSetPreferencesKey("guest_visible_cameras")
+        val GUEST_ACCOUNT = stringPreferencesKey("guest_account")
         val START_IN_GUEST_MODE = booleanPreferencesKey("start_in_guest_mode")
         val PRIVATE_CAMERA_IDS = stringSetPreferencesKey("private_camera_ids")
         val GUEST_MODE_FRIGATE_MODES = stringSetPreferencesKey("guest_mode_frigate_modes")

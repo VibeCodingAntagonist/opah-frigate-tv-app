@@ -62,6 +62,19 @@ class FrigateCapabilityResolver(
             capabilities[FrigateFeature.ON_DEMAND_RECORDING] = unavailable
             capabilities[FrigateFeature.MULTI_CAMERA_EXPORT] = unavailable
             capabilities[FrigateFeature.INCIDENT_MUTATION] = unavailable
+            capabilities[FrigateFeature.EVENT_METADATA_EDIT] = unavailable
+            capabilities[FrigateFeature.SEMANTIC_TRIGGERS] = unavailable
+            capabilities[FrigateFeature.MEDIA_MAINTENANCE] = unavailable
+            capabilities[FrigateFeature.LOCAL_ACCOUNTS] = unavailable
+            capabilities[FrigateFeature.SERVER_CONFIGURATION] = unavailable
+            capabilities[FrigateFeature.FACE_LIBRARY] = unavailable
+            capabilities[FrigateFeature.CLASSIFIER_TRAINING] = unavailable
+            capabilities[FrigateFeature.COMPATIBLE_STREAM_SELECTION] = unavailable
+            capabilities[FrigateFeature.DEBUG_REPLAY] = unavailable
+            capabilities[FrigateFeature.HISTORY_TRACKING] = unavailable
+            capabilities[FrigateFeature.PLUS_FRAME_SUBMISSION] = unavailable
+            capabilities[FrigateFeature.VISUAL_WATCH] = unavailable
+            capabilities[FrigateFeature.CHAT] = unavailable
         } else if (!userRole.equals("admin", ignoreCase = true)) {
             val notPermitted = FrigateCapability(
                 FrigateCapabilityAvailability.NOT_PERMITTED,
@@ -70,10 +83,29 @@ class FrigateCapabilityResolver(
             capabilities[FrigateFeature.PROFILE_MODE_SWITCH] = notPermitted
             capabilities[FrigateFeature.ON_DEMAND_RECORDING] = notPermitted
             capabilities[FrigateFeature.INCIDENT_MUTATION] = notPermitted
+            capabilities[FrigateFeature.EVENT_METADATA_EDIT] = notPermitted
+            capabilities[FrigateFeature.SEMANTIC_TRIGGERS] = notPermitted
+            capabilities[FrigateFeature.MEDIA_MAINTENANCE] = notPermitted
+            capabilities[FrigateFeature.LOCAL_ACCOUNTS] = notPermitted
+            capabilities[FrigateFeature.SERVER_CONFIGURATION] = notPermitted
+            capabilities[FrigateFeature.FACE_LIBRARY] = notPermitted
+            capabilities[FrigateFeature.CLASSIFIER_TRAINING] = notPermitted
+            capabilities[FrigateFeature.DEBUG_REPLAY] = notPermitted
+            capabilities[FrigateFeature.PLUS_FRAME_SUBMISSION] = notPermitted
+            capabilities[FrigateFeature.VISUAL_WATCH] = notPermitted
+            capabilities[FrigateFeature.CHAT] = notPermitted
         }
 
         val root = runCatching { json.parseToJsonElement(configJson) as? JsonObject }
             .getOrNull()
+        if (isFrigate018 && userRole.equals("admin", ignoreCase = true)) {
+            capabilities[FrigateFeature.SEMANTIC_TRIGGERS] = configuredCapability(root?.obj("semantic_search")?.bool("enabled") == true)
+            capabilities[FrigateFeature.PLUS_FRAME_SUBMISSION] = configuredCapability(plusFrameEnabled(root))
+            capabilities[FrigateFeature.VISUAL_WATCH] = configuredCapability(chatProvider(root) != null)
+            capabilities[FrigateFeature.CHAT] = configuredCapability(chatProvider(root) != null)
+            capabilities[FrigateFeature.FACE_LIBRARY] = configuredCapability(root?.obj("face_recognition")?.bool("enabled") == true)
+            capabilities[FrigateFeature.CLASSIFIER_TRAINING] = configuredCapability(root?.obj("classification")?.obj("custom") != null)
+        }
         if (root == null) {
             CONFIGURATION_FEATURES.forEach { feature ->
                 capabilities[feature] = FrigateCapability(

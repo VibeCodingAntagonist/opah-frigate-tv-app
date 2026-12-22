@@ -30,11 +30,8 @@ internal class AndroidNotificationThumbnailStore(
     client: OkHttpClient,
     private val profile: suspend (String) -> ConnectionProfile?,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val clientForProfile: (ConnectionProfile) -> OkHttpClient = { client },
 ) {
-    private val client = client.newBuilder()
-        .callTimeout(THUMBNAIL_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .readTimeout(THUMBNAIL_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .build()
     private val cache = object : LruCache<String, PreparedThumbnail>(MAX_CACHE_KIB) {
         override fun sizeOf(key: String, value: PreparedThumbnail): Int =
             (value.bitmap.allocationByteCount / 1_024).coerceAtLeast(1)
@@ -57,7 +54,11 @@ internal class AndroidNotificationThumbnailStore(
             } ?: requestLimit.withPermit {
                 withContext(ioDispatcher) {
                     runCatching {
-                        val bytes = urls.firstNotNullOfOrNull { fetchWithReadinessRetry(it) }
+                        val scopedClient = clientForProfile(profile).newBuilder()
+                            .callTimeout(THUMBNAIL_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            .readTimeout(THUMBNAIL_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            .build()
+                        val bytes = urls.firstNotNullOfOrNull { fetchWithReadinessRetry(scopedClient, it) }
                             ?: return@runCatching null
                         val decoded = decodeBounded(bytes) ?: return@runCatching null
                         val prepared = if (request.privacy == NotificationPrivacy.BLURRED_PREVIEW) {
@@ -75,18 +76,18 @@ internal class AndroidNotificationThumbnailStore(
         }
     }
 
-    private suspend fun fetchWithReadinessRetry(url: okhttp3.HttpUrl): ByteArray? {
+    private suspend fun fetchWithReadinessRetry(client: OkHttpClient, url: okhttp3.HttpUrl): ByteArray? {
         for (attemptIndex in THUMBNAIL_RETRY_DELAYS_MILLIS.indices) {
-            val attempt = fetchOnce(url)
+            val attempt = fetchOnce(client, url)
             attempt.bytes?.let { return it }
             if (!attempt.retryable) return null
             val delayMillis = THUMBNAIL_RETRY_DELAYS_MILLIS[attemptIndex]
             if (delayMillis > 0L) delay(delayMillis)
         }
-        return fetchOnce(url).bytes
+        return fetchOnce(client, url).bytes
     }
 
-    private fun fetchOnce(url: okhttp3.HttpUrl): ThumbnailFetchAttempt = runCatching {
+    private fun fetchOnce(client: OkHttpClient, url: okhttp3.HttpUrl): ThumbnailFetchAttempt = runCatching {
         client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
             if (!response.isSuccessful) {
                 return@use ThumbnailFetchAttempt(

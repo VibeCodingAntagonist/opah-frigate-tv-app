@@ -29,6 +29,7 @@ import androidx.activity.ComponentActivity
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.net.toUri
 import androidx.core.view.doOnPreDraw
+import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -37,18 +38,24 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.opah.tv.BuildConfig
 import app.opah.tv.OpahApplication
+import app.opah.tv.ui.guestSelection
+import app.opah.tv.ui.guestAccountKey
 import app.opah.tv.homeassistant.HomeAssistantConnectionPhase
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import app.opah.tv.PictureInPictureRequest
 import app.opah.tv.R
 import app.opah.tv.data.ConnectionProfileFactory
 import app.opah.tv.data.model.Camera
 import app.opah.tv.data.model.ThemeColorPolicy
 import app.opah.tv.data.model.FrigateFeature
+import app.opah.tv.data.model.LiveStreamOption
 import app.opah.tv.data.model.FrigateCapabilityAvailability
 import app.opah.tv.data.model.ReviewItem
 import app.opah.tv.data.model.RecordingExport
+import app.opah.tv.data.ReplayOverlay
+import app.opah.tv.data.ReplaySource
 import app.opah.tv.data.model.StartupTarget
 import app.opah.tv.data.model.StartupTargetKind
 import app.opah.tv.data.model.StreamPreference
@@ -67,6 +74,9 @@ import app.opah.tv.ui.Phase0ViewModel
 import app.opah.tv.ui.ConnectionFormSubmission
 import app.opah.tv.ui.PlaybackCompatibilityTestMode
 import app.opah.tv.ui.ActivitySearchFilters
+import app.opah.tv.data.model.EventSearchScope
+import app.opah.tv.data.model.EventMetadataField
+import app.opah.tv.data.network.toOpahFailure
 import app.opah.tv.ui.activitySimilaritySeed
 import app.opah.tv.ui.isSimilaritySearch
 import app.opah.tv.ui.searchDescription
@@ -90,15 +100,21 @@ import app.opah.tv.ui.TvAlertNavigationDestination
 import app.opah.tv.ui.OPAH_REPOSITORY_URL
 import app.opah.tv.ui.aboutOpahText
 import app.opah.tv.ui.cameraTechnicalReport
+import app.opah.tv.ui.PlaybackDiagnosticRow
+import app.opah.tv.ui.safeTechnicalIdentifier
 import app.opah.tv.ui.adjustTvAlertOverlayDisplayDuration
 import app.opah.tv.ui.canDeleteSavedRecordings
 import app.opah.tv.ui.cameraNeighbors
 import app.opah.tv.ui.nativeHistoryRowKey
 import app.opah.tv.ui.historySlots
+import app.opah.tv.ui.HistoryRange
+import app.opah.tv.ui.historyMomentLabel
+import app.opah.tv.playback.PlaybackRequest
 import app.opah.tv.ui.historyDateChoices
 import app.opah.tv.ui.historyHourChoices
 import app.opah.tv.ui.shiftHistoryDate
 import app.opah.tv.ui.motionRegionLabel
+import app.opah.tv.ui.modeDisplayName
 import app.opah.tv.ui.nextActivityControlState
 import app.opah.tv.ui.nextReviewPlaybackItem
 import app.opah.tv.ui.projectForPrivacy
@@ -106,6 +122,7 @@ import app.opah.tv.ui.resolveConfiguredStartupTarget
 import app.opah.tv.ui.tvAlertOverlayDisplayDurationLabel
 import app.opah.tv.ui.unreviewedShownActivity
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -126,6 +143,7 @@ internal data class NativeHostActions(
     val onShareSnapshot: (Bitmap, String) -> Boolean,
     val onShareClip: (RecordingExport) -> Unit,
     val onFullyDrawn: () -> Unit,
+    val onSaveIncident: ((app.opah.tv.data.IncidentArchive) -> Unit)? = null,
 )
 
 internal fun nativeDialogListHeightDp(itemCount: Int): Int =
@@ -198,6 +216,8 @@ internal class NativeOpahController(
     private var activeMotionSearch: NativeMotionSearchSurface? = null
     private var activePtz: NativePtzSurface? = null
     private var activePlayback: NativePlaybackSurface? = null
+    private var historySwitch: Job? = null
+    private var historyRange: HistoryRange? = null
     private var activeCameraGroup: NativeCameraGroupSurface? = null
     private var activeMonitor: NativeMonitorSurface? = null
     private var stateJob: Job? = null
@@ -207,6 +227,7 @@ internal class NativeOpahController(
     private var scheduledLiveActionMessage: String? = null
     private var pendingProtectedAction: PendingProtectedAction? = null
     private var playbackCompatibilityLoadKey: String? = null
+    private val playbackDiagnostics = linkedMapOf<String, List<PlaybackDiagnosticRow>>()
     private val thumbnailJobs = mutableMapOf<String, Job>()
     private val thumbnailTargets = mutableMapOf<String, MutableList<WeakReference<ImageView>>>()
     private var fullyDrawnReported = false
@@ -284,6 +305,7 @@ internal class NativeOpahController(
     }
 
     fun stop() {
+        historySwitch?.cancel()
         dismissNotificationPreview()
         activeGuidedSetup?.close()
         activeGuidedSetup = null
@@ -301,6 +323,7 @@ internal class NativeOpahController(
         scheduledLiveActionMessage = null
         pendingProtectedAction = null
         playbackCompatibilityLoadKey = null
+        playbackDiagnostics.clear()
         thumbnailJobs.values.forEach(Job::cancel)
         thumbnailJobs.clear()
         thumbnailTargets.clear()
@@ -414,19 +437,35 @@ internal class NativeOpahController(
     }
 
     private fun render(state: Phase0UiState) {
+        if (state.privacy.guestModeActive != currentState.privacy.guestModeActive) {
+            route = NativeRoute(NativeDestination.HOME)
+            pendingProtectedAction = null
+            historySwitch?.cancel()
+            clearActiveSurface()
+        }
         val removedCameraAccess = currentState.snapshot?.cameras.orEmpty().any { previous ->
             state.snapshot?.cameras.orEmpty().none { it.name == previous.name }
         }
         val privacyRevoked = (!currentState.privacy.guestModeActive && state.privacy.guestModeActive) ||
             !state.privacy.unlockedScopes.containsAll(currentState.privacy.unlockedScopes) ||
             (currentState.privacy.available && !state.privacy.available) || removedCameraAccess
-        if (privacyRevoked || state.privacy.epoch != currentState.privacy.epoch ||
+        val accountChanged = currentState.activeProfile != null && (state.activeProfile != currentState.activeProfile ||
+            currentState.snapshot?.user != null && currentState.snapshot?.user != state.snapshot?.user)
+        if (privacyRevoked || accountChanged || state.privacy.epoch != currentState.privacy.epoch) {
+            playbackDiagnostics.clear()
+        }
+        val libraryAccessRemoved = listOf(FrigateFeature.FACE_LIBRARY, FrigateFeature.CLASSIFIER_TRAINING).any {
+            currentState.snapshot?.capabilities?.supports(it) == true && state.snapshot?.capabilities?.supports(it) != true
+        }
+        if (privacyRevoked || accountChanged || libraryAccessRemoved || state.privacy.epoch != currentState.privacy.epoch ||
             (!currentState.tvAlertPrivacyGateOpen && state.tvAlertPrivacyGateOpen)
         ) {
+            trackingLoad?.cancel()
+            activePlayback?.clearHistoryTracking()
             suppressDialogFocusRestore = true
             activeDialogs.toList().forEach(Dialog::dismiss)
             suppressDialogFocusRestore = false
-            if (privacyRevoked) pendingProtectedAction = null
+            if (privacyRevoked || accountChanged) pendingProtectedAction = null
         }
         if (NativeTheme.update(activity, state.settings)) {
             val preserveSurface = activeAppearance != null || activePlayback != null ||
@@ -461,6 +500,10 @@ internal class NativeOpahController(
         val requestedLocation = currentLocation()
         navigationHistory.visit(requestedLocation)
         when {
+            state.privacy.guestModeActive && state.snapshot == null && !state.loading -> {
+                setNavigationVisible(false)
+                showGuestExit(state)
+            }
             state.tvAlertPrivacyGateOpen -> showTvAlertPrivacyGate(state)
             state.playback != null -> showPlayback(state)
             state.monitorMode != null -> showMonitor(state)
@@ -520,7 +563,7 @@ internal class NativeOpahController(
                 ?.let(viewModel::playAutomatic)
             StartupTargetKind.SAVED_VIEW -> state.settings.savedCameraViews
                 .firstOrNull { it.id == target.value }
-                ?.let { view -> viewModel.openCameraGroup(view.name, view.cameraNames) }
+                ?.let { view -> viewModel.openCameraGroup(view.name, view.cameraNames, view.id) }
             StartupTargetKind.CAMERA_GROUP -> snapshot.cameraGroups
                 .firstOrNull { it.name == target.value }
                 ?.let { group -> viewModel.openCameraGroup(group.displayName, group.cameraNames) }
@@ -569,6 +612,7 @@ internal class NativeOpahController(
 
     private fun runProtectedAction(scope: PinScope, title: String, action: () -> Unit) {
         val privacy = currentState.privacy
+        if (privacy.guestModeActive) return
         if (
             !privacy.pinConfigured ||
             scope !in privacy.protectedScopes ||
@@ -634,7 +678,7 @@ internal class NativeOpahController(
     private fun showHome(state: Phase0UiState) {
         val snapshot = requireNotNull(state.snapshot)
         val cameras = orderedCameras(snapshot.cameras, state.settings.favoriteCameraNames)
-            .filterNot { it.name in state.settings.hiddenHomeCameraNames }
+            .filterNot { !state.privacy.guestModeActive && it.name in state.settings.hiddenHomeCameraNames }
         val availableNames = snapshot.cameras.mapTo(mutableSetOf(), Camera::name)
         val tiles = buildList {
             state.settings.savedCameraViews
@@ -737,7 +781,8 @@ internal class NativeOpahController(
                         detail = state.modes.statusMessage ?: state.modes.errorMessage ?: "Change how Frigate is operating",
                         iconRes = R.drawable.ic_mode,
                         accentColor = NativeTheme.palette.activityBadge,
-                        value = state.modes.activeMode?.humanize() ?: if (state.modes.loading) "Loading" else "Choose",
+                        value = state.modes.activeMode?.let { modeDisplayName(it, state.modes.modes) }
+                            ?: if (state.modes.loading) "Loading" else "Choose",
                         enabled = !state.modes.loading && !state.modes.switching,
                         onClick = ::showModeActions,
                     ),
@@ -789,9 +834,12 @@ internal class NativeOpahController(
             }
         }
         val homeState = NativeHomeUiState(
-            subtitle = "${snapshot.cameras.size} cameras • ${state.review.counts.unreviewedAlerts} new alerts",
+            subtitle = if (state.privacy.guestModeActive) "Guest Mode • Leave in Settings"
+                else "${snapshot.cameras.size} cameras • ${state.review.counts.unreviewedAlerts} new alerts",
             tiles = tiles.sortedBy { if (it.kind == NativeHomeTileKind.CAMERA) 0 else 1 },
-            quickActions = quickActions,
+            quickActions = if (state.privacy.guestModeActive) quickActions.filterNot {
+                it.key in setOf("mode", "create-view", "restore")
+            } else quickActions,
         )
         if (activeSurfaceKey == "home:dashboard" && activeHome != null) {
             activeHome?.update(homeState)
@@ -830,12 +878,13 @@ internal class NativeOpahController(
             }
             NativeHomeTileKind.SAVED_VIEW -> {
                 tile.sourceId?.let { id -> viewModel.rememberLastViewedTarget(StartupTarget(StartupTargetKind.SAVED_VIEW, id)) }
-                viewModel.openCameraGroup(tile.title, tile.cameraNames)
+                viewModel.openCameraGroup(tile.title, tile.cameraNames, tile.sourceId)
             }
         }
     }
 
     private fun showHomeTileOptions(tile: NativeHomeTile) {
+        if (currentState.privacy.guestModeActive) return
         val state = currentState
         when (tile.kind) {
             NativeHomeTileKind.CAMERA -> {
@@ -850,6 +899,8 @@ internal class NativeOpahController(
                             else "Use this connection for this viewing session"))
                     }
                     add(Triple("refresh", "Refresh preview", ""))
+                    if (viewModel.canPlayUsingWebRtc(camera)) add(Triple("webrtc-live", "Low-delay live video",
+                        "Connect directly to the camera stream through Frigate"))
                     add(Triple("favorite", if (tile.favorite) "Remove favorite" else "Pin as favorite", ""))
                     if (favoriteIndex > 0) add(Triple("earlier", "Move favorite earlier", ""))
                     if (favoriteIndex >= 0 && favoriteIndex < state.settings.favoriteCameraNames.lastIndex) {
@@ -863,6 +914,7 @@ internal class NativeOpahController(
                 showChoiceDialog(camera.displayName, "Camera options", choices) { choice ->
                     when (choice) {
                         "https-live" -> viewModel.playUsingHttps(camera)
+                        "webrtc-live" -> viewModel.playUsingHttps(camera, webRtc = true)
                         "refresh" -> activeHome?.refreshPreview(tile.key)
                         "favorite" -> viewModel.toggleFavoriteCamera(cameraName)
                         "earlier" -> viewModel.moveFavoriteCamera(cameraName, -1)
@@ -888,6 +940,7 @@ internal class NativeOpahController(
                     }
                     add(Triple("monitor", "Start Monitor mode", "Automatically bring important activity forward"))
                     if (tile.kind == NativeHomeTileKind.SAVED_VIEW) {
+                        if (state.guestAccountKey() != null) add(Triple("layout", "Edit layout", "Move or resize the camera tiles"))
                         add(Triple("delete", "Delete saved view", "The cameras themselves are not changed"))
                     }
                 }
@@ -902,6 +955,7 @@ internal class NativeOpahController(
                         } else {
                             showCameraGroupChooserDialog(tile.title, tile.cameraNames, preferMonitor = true)
                         }
+                        "layout" -> editSavedLayout(tile)
                         "delete" -> tile.sourceId?.let { viewId ->
                             runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "deleting saved views") {
                                 viewModel.deleteCameraView(viewId)
@@ -912,6 +966,20 @@ internal class NativeOpahController(
             }
             NativeHomeTileKind.BIRDSEYE -> showChoiceDialog(tile.title, "View options",
                 listOf(Triple("refresh", "Refresh preview", ""))) { activeHome?.refreshPreview(tile.key) }
+        }
+    }
+
+    private fun editSavedLayout(tile: NativeHomeTile) {
+        val state = currentState
+        if (state.privacy.guestModeActive) return
+        val account = state.guestAccountKey() ?: return
+        val view = state.settings.savedCameraViews.firstOrNull { it.id == tile.sourceId } ?: return
+        val cameras = state.snapshot?.cameras.orEmpty().associateBy { it.name }
+        if (view.cameraNames.any { it !in cameras }) return
+        val labels = view.cameraNames.associateWith { cameras.getValue(it).displayName }
+        val layout = view.layoutsByAccount[account] ?: app.opah.tv.data.model.initialSavedLayout(view.cameraNames)
+        showSavedViewEditor(activity, createDialog(), view.name, labels, layout) { draft ->
+            viewModel.saveCameraLayout(view, account, draft)
         }
     }
 
@@ -1092,6 +1160,10 @@ internal class NativeOpahController(
     }
 
     private fun showActivity(state: Phase0UiState) {
+        if (state.privacy.guestModeActive && PinScope.ACTIVITY_HISTORY_SEARCH in state.privacy.protectedScopes) {
+            showGuestExit(state)
+            return
+        }
         if (
             state.privacy.pinConfigured &&
             PinScope.ACTIVITY_HISTORY_SEARCH in state.privacy.protectedScopes &&
@@ -1140,7 +1212,7 @@ internal class NativeOpahController(
                 DateUtils.MINUTE_IN_MILLIS,
             ).toString()
             val actions = buildList {
-                state.review.actionErrorFor(item.id)?.takeIf { it.canRetry }?.let { failure ->
+                state.review.actionErrorFor(item.id)?.takeIf { it.canRetry && !state.privacy.guestModeActive }?.let { failure ->
                     add(action("activity:detail:retry:${item.id}", "Retry", failure.message,
                         enabled = !state.review.hasPendingWrite()) {
                         retryReviewAction(item, failure)
@@ -1153,7 +1225,7 @@ internal class NativeOpahController(
                         enabled = item.recordingAvailable != false,
                     ) { viewModel.playReview(item, visibleActivityItemIds = visibleItemIds) },
                 )
-                add(
+                if (!state.privacy.guestModeActive) add(
                     action(
                         "activity:detail:reviewed:${item.id}",
                         if (item.hasBeenReviewed) "Mark unreviewed" else "Mark reviewed",
@@ -1161,7 +1233,7 @@ internal class NativeOpahController(
                         enabled = !state.review.hasPendingWrite(),
                     ) { viewModel.setReviewReviewed(item, !item.hasBeenReviewed) },
                 )
-                if (item.recordingAvailable != false) {
+                if (!state.privacy.guestModeActive && item.recordingAvailable != false) {
                     val saved = item.id in state.review.savedClipItemIds
                     add(
                         action(
@@ -1320,15 +1392,31 @@ internal class NativeOpahController(
             NativeActivityPage.NEW -> {
                 val count = state.review.unreviewedShownActivity().size
                 handlers["activity:mark-all"] = { showMarkShownActivityReviewedConfirmation(count) }
+                handlers["activity:watch"] = ::openVisualWatch
+                handlers["activity:ask"] = ::openFrigateChat
+                handlers["activity:local-search"] = ::showLocalActivitySearch
                 listOfNotNull(
                     NativeBrowserTool("activity:filter", "Filter", state.review.filters.summaryWithoutStatus()),
+                    if (viewModel.offersFullChat()) NativeBrowserTool("activity:ask", "Ask Frigate")
+                    else NativeBrowserTool("activity:local-search", "Search by camera").takeIf {
+                        state.snapshot?.capabilities?.get(FrigateFeature.CHAT)?.availability in setOf(
+                            app.opah.tv.data.model.FrigateCapabilityAvailability.NOT_PERMITTED,
+                            app.opah.tv.data.model.FrigateCapabilityAvailability.NOT_CONFIGURED,
+                            app.opah.tv.data.model.FrigateCapabilityAvailability.AVAILABLE) &&
+                            viewModel.localActivitySearchCameras().isNotEmpty()
+                    },
+                    NativeBrowserTool("activity:watch", "Watch for…").takeIf {
+                        !state.privacy.guestModeActive && state.activeProfile?.withoutSignIn == false &&
+                            state.snapshot?.capabilities?.supports(FrigateFeature.VISUAL_WATCH) == true &&
+                            state.privacy.ownerRecognitionDisclosure == app.opah.tv.privacy.RecognitionDisclosure.SHOW_ALL
+                    },
                     NativeBrowserTool(
                         "activity:mark-all",
                         if (state.review.markingAllReviewed) "Saving" else "Mark all reviewed",
                         if (count > 0) "$count new" else "Caught up",
                         enabled = count > 0 && !state.review.hasPendingWrite(),
                         primary = true,
-                    ),
+                    ).takeUnless { state.privacy.guestModeActive },
                     NativeBrowserTool("activity:refresh", "Refresh", enabled = !state.review.loading),
                     options,
                 )
@@ -1343,6 +1431,105 @@ internal class NativeOpahController(
             )
             NativeActivityPage.SEARCH -> emptyList()
             NativeActivityPage.MOTION -> emptyList()
+        }
+    }
+
+    private fun showLocalActivitySearch() {
+        val cameras = viewModel.localActivitySearchCameras().sorted()
+        if (cameras.isEmpty()) return
+        showPagedChoices("Search by camera", "Show new activity from the past 24 hours", cameras.mapIndexed { i, camera ->
+            Triple(i.toString(), cameraDisplayName(camera, currentState), "Show recent activity")
+        }) { key ->
+            val camera = key.toIntOrNull()?.let(cameras::getOrNull) ?: return@showPagedChoices
+            if (camera in viewModel.localActivitySearchCameras()) {
+                viewModel.applyReviewFilters(app.opah.tv.ui.ReviewFilters(severity = null, camera = camera))
+                activityPage = NativeActivityPage.NEW
+                render(currentState)
+            }
+        }
+    }
+
+    private fun openFrigateChat() {
+        val start = currentState
+        val location = currentLocation()
+        fun active() = stateJob?.isActive == true && currentLocation() == location &&
+            viewModel.state.value.privacy.epoch == start.privacy.epoch &&
+            viewModel.state.value.activeProfile == start.activeProfile && viewModel.offersFullChat()
+        if (!active()) { showLocalActivitySearch(); return }
+        activity.lifecycleScope.launch {
+            try {
+                val service = viewModel.openFrigateChat()
+                val setup = service.setup()
+                val enabled = service.enabled(setup)
+                if (!active()) return@launch
+                var surface: NativeFrigateChat? = null
+                val dialog = createDialog { surface?.close() }
+                surface = NativeFrigateChat(activity, dialog, service, setup,
+                    enter = { initial, done ->
+                        showTextEntryDialog("Question", "Ask about cameras or activity", initial, onComplete = done)
+                    },
+                    chooseQuestion = { use ->
+                        val examples = listOf("What happened in the past hour?", "Which cameras saw a person today?")
+                        showChoiceDialog("Question", "Choose a question to edit", listOf(Triple("write", "Write a question", "")) +
+                            examples.mapIndexed { i, value -> Triple(i.toString(), value, "") }) { key ->
+                            if (active() && dialog.isShowing) use(key.toIntOrNull()?.let(examples::getOrNull).orEmpty())
+                        }
+                    },
+                    confirm = { accept ->
+                        showChoiceDialog("Enable tool-capable chat?", "Frigate can send camera and activity data to " + setup.provider +
+                            ". It can change camera settings and start or stop a shared watch. Stop receiving ends the TV response only",
+                            listOf(Triple("back", "Go back", ""), Triple("enable", "Enable for this account", ""))) {
+                            if (it == "enable" && active() && dialog.isShowing) accept()
+                        }
+                    },
+                    name = { cameraDisplayName(it, currentState) }, formatDateTime = ::formatDateTime,
+                    open = { target ->
+                        val played = active() && viewModel.playChatRecording(target.camera, target.time) {
+                            active() && dialog.isShowing
+                        }
+                        if (played) activityPage = NativeActivityPage.HISTORY
+                        played
+                    })
+                surface.show(enabled)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { if (active()) showLocalActivitySearch() }
+        }
+    }
+
+    private fun openVisualWatch() {
+        runProtectedAction(PinScope.ADMINISTRATIVE_ACTIONS, "opening the server watch") {
+            val location = currentLocation()
+            val origin = currentState.activeProfile
+            val epoch = currentState.privacy.epoch
+            fun active() = currentLocation() == location && currentState.activeProfile == origin &&
+                currentState.privacy.epoch == epoch && !currentState.privacy.guestModeActive
+            activity.lifecycleScope.launch {
+                val service = try { viewModel.openVisualWatch() }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) {
+                        if (active()) showReadingDialog("Watch for…", "", "Unlock all cameras and sign in as a Frigate administrator to review the shared watch")
+                        return@launch
+                    }
+                if (!active()) return@launch
+                var poll: Job? = null
+                val dialog = createDialog { poll?.cancel() }
+                val cameraLabel = { camera: String -> cameraDisplayName(camera, currentState) }
+                showVisualWatchDialog(activity, dialog, service, cameraLabel,
+                    draft = { options, submit ->
+                        editVisualWatch(options, cameraLabel,
+                            choose = { title, description, choices, done ->
+                                if (dialog.isShowing && active()) showPagedChoices(title, description, choices, done)
+                            },
+                            enter = { initial, done ->
+                                if (dialog.isShowing && active()) showTextEntryDialog("Watch for", "What should Frigate look for?", initial, onComplete = done)
+                            }, submit = { if (dialog.isShowing && active()) submit(it) })
+                    },
+                    confirmCancel = { job, cancel ->
+                        showChoiceDialog("Cancel this server watch?", cameraLabel(job.camera) + " • " + job.condition, listOf(
+                            Triple("keep", "Keep watching", ""), Triple("cancel", "Cancel watch", "Stops this watch for everyone"),
+                        )) { if (it == "cancel" && active() && dialog.isShowing) cancel() }
+                    }, track = { poll = it })
+            }
         }
     }
 
@@ -1601,12 +1788,358 @@ internal class NativeOpahController(
     }
 
     private fun showHistoryCameraChoices() {
-        val cameras = currentState.snapshot?.cameras.orEmpty()
+        val cameras = viewModel.historyCameras()
         showChoiceDialog(
             "History camera",
             "Choose which camera recording history to browse",
             cameras.map { camera -> Triple(camera.name, camera.displayName, if (camera.name == currentState.history.cameraName) "Selected" else "") },
         ) { cameraName -> viewModel.loadHistory(cameraName) }
+    }
+
+    private fun showMomentCameras(request: PlaybackRequest, selected: Double) {
+        val choices = viewModel.historyCameras().filter { it.name != request.cameraName }
+        if (choices.isEmpty()) return
+        showChoiceDialog(
+            "Switch camera",
+            historyMomentLabel(selected),
+            choices.map { Triple(it.name, it.displayName, "") },
+            preview = { camera -> viewModel.historyPreview(request, camera, selected) },
+        ) { camera ->
+            val label = choices.first { it.name == camera }.displayName
+            switchMoment(request, camera, label, selected)
+        }
+    }
+
+    private fun switchMoment(request: PlaybackRequest, camera: String, label: String, selected: Double) {
+        historySwitch?.cancel()
+        val epoch = currentState.privacy.epoch
+        val loading = createDialog()
+        loading.setContentView(dialogButton("Checking recordings…   Back to cancel") { loading.cancel() })
+        loading.setOnCancelListener { historySwitch?.cancel() }
+        loading.show()
+        historySwitch = activity.lifecycleScope.launch {
+            val result = try {
+                runCatching { viewModel.switchHistoryCamera(request, camera, selected) }
+            } finally {
+                loading.dismiss()
+            }
+            if (!isActive || viewModel.state.value.playback !== request || currentState.privacy.epoch != epoch ||
+                viewModel.historyCameras().none { it.name == camera } ||
+                !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            ) return@launch
+            if (result.isFailure) {
+                showReadingDialog("Couldn’t check recordings", "Try switching cameras again", label)
+                return@launch
+            }
+            val gap = result.getOrNull() ?: return@launch
+            showChoiceDialog(
+                "No recording on $label",
+                historyMomentLabel(gap.selected),
+                buildList {
+                    gap.next?.let { add(Triple("next", "Play next recording", historyMomentLabel(it))) }
+                    add(Triple("choose", "Choose another camera", "Keep this time"))
+                    add(Triple("stay", "Stay on ${request.title}", "Keep this time"))
+                },
+            ) { choice ->
+                when (choice) {
+                    "next" -> gap.next?.let { switchMoment(request, camera, label, it) }
+                    "choose" -> showMomentCameras(request, selected)
+                }
+            }
+        }
+    }
+
+    private var trackingLoad: Job? = null
+
+    private fun openHistoryTracking(request: PlaybackRequest) {
+        val surface = activePlayback ?: return
+        val existing = surface.historyTracking
+        if (existing != null) {
+            showTrackingMenu(surface, existing)
+            return
+        }
+        if (trackingLoad?.isActive == true) return
+        trackingLoad = activity.lifecycleScope.launch {
+            val data = try { viewModel.loadHistoryTracking(request) }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (activePlayback === surface) android.widget.Toast.makeText(activity, "Could not load tracking for this recording", android.widget.Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+            if (activePlayback !== surface || currentState.playback !== request) return@launch
+            if (data.moments.isEmpty()) {
+                showReadingDialog("Tracking", request.title, "Frigate has no saved tracking moments in this recording")
+                return@launch
+            }
+            surface.showHistoryTracking(data)
+            surface.historyTracking?.let { showTrackingMenu(surface, it) }
+        }
+    }
+
+    private fun showTrackingMenu(surface: NativePlaybackSurface, layer: NativeHistoryTracking) {
+        if (surface !== activePlayback || surface.historyTracking !== layer) return
+        val data = layer.data
+        val moments = layer.recordingMoments
+        val limited = if (data.limited) " • Most recent results" else ""
+        val geometry = if (data.config?.width != null && data.config.height != null && moments.any { it.box != null })
+            "Boxes appear at observed frames" else "Lifecycle markers only"
+        showChoiceDialog("Tracking", "${moments.size} saved moments$limited • $geometry", buildList {
+            add(Triple("watch", "Return to recording", ""))
+            if (moments.isNotEmpty()) add(Triple("moments", "Lifecycle moments", "Go to an observation"))
+            add(Triple("timing", "Annotation timing", "${layer.offsetMillis} ms"))
+            add(Triple("hide", "Hide tracking", ""))
+        }) { choice ->
+            if (surface !== activePlayback || surface.historyTracking !== layer) return@showChoiceDialog
+            when (choice) {
+                "moments" -> {
+                    val rows = moments.mapIndexed { index, moment ->
+                        val description = moment.label + (moment.attribute?.let { " • $it" } ?: "")
+                        Triple(index.toString(), historyMomentLabel(moment.timestamp + layer.offsetMillis / 1000.0),
+                            description + " • " + moment.kind.replace('_', ' '))
+                    }
+                    showPagedChoices("Lifecycle moments", "Choose a saved observation", rows) { index ->
+                        val time = moments[index.toInt()].timestamp + layer.offsetMillis / 1000.0
+                        if (surface === activePlayback && surface.historyTracking === layer && !surface.seekHistoryObservation(time)) {
+                            android.widget.Toast.makeText(activity, "No recording at this observation", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+                "timing" -> showTrackingTiming(surface, layer)
+                "hide" -> surface.clearHistoryTracking()
+            }
+        }
+    }
+
+    private fun showTrackingTiming(surface: NativePlaybackSurface, layer: NativeHistoryTracking) {
+        val original = layer.data.config?.offsetMillis ?: 0
+        val delta = layer.offsetMillis.toLong() - original
+        val rows = buildList {
+            if (delta > -3000) add(Triple("earlier", "100 ms earlier", ""))
+            if (delta < 3000) add(Triple("later", "100 ms later", ""))
+            add(Triple("reset", "Use camera setting", "$original ms"))
+            add(Triple("done", "Done", "Return to recording"))
+        }
+        showChoiceDialog("Annotation timing", "${layer.offsetMillis} ms • Applies to this playback", rows) { key ->
+            if (surface !== activePlayback || surface.historyTracking !== layer || key == "done") return@showChoiceDialog
+            layer.offsetMillis = when (key) {
+                "earlier" -> (layer.offsetMillis.toLong() - 100).coerceAtLeast(Int.MIN_VALUE.toLong()).toInt()
+                "later" -> (layer.offsetMillis.toLong() + 100).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                else -> original
+            }
+            showTrackingTiming(surface, layer)
+        }
+    }
+
+    private fun showMomentShare(request: PlaybackRequest, selected: Double) {
+        showChoiceDialog(
+            "Share ${request.title} • ${historyMomentLabel(selected)}",
+            "The recipient needs access to this server and camera",
+            listOf(Triple("share", "Share link", ""), Triple("read", "Show link", "")),
+        ) { choice ->
+            val link = viewModel.historyLink(request, selected) ?: return@showChoiceDialog
+            if (choice == "share") {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
+                if (runCatching { activity.startActivity(Intent.createChooser(send, "Share time")) }.isSuccess) {
+                    return@showChoiceDialog
+                }
+            }
+            showReadingDialog("Recording link", "Open this link on a device with access to the camera", link)
+        }
+    }
+
+    private fun openPlusFrame(surface: NativePlaybackSurface, request: PlaybackRequest, selected: Double) {
+        var task: Job? = null
+        val dialog = createDialog { task?.cancel() }
+        showPlusFrameDialog(activity, dialog, request.title, selected, prepare = {
+            viewModel.preparePlusFrame(request, selected) {
+                dialog.isShowing && activePlayback === surface && surface.isPausedAt(selected) &&
+                    activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            }
+        }, loadPicture = { frame ->
+            viewModel.historyPreview(request, frame.camera, frame.epochMillis / 1000.0, 540)
+        }, track = { task = it })
+    }
+
+    private fun showMomentRange(request: PlaybackRequest, selected: Double, forReplay: Boolean = false) {
+        val clock = request.historyClock ?: return
+        val first = request.recordingStartTime?.toLong() ?: return
+        val last = request.recordingEndTime?.toLong() ?: return
+        if (last <= first) return
+        val here = selected.toLong().coerceIn(first, last)
+        var range = historyRange ?: HistoryRange(first, last)
+        var timeLapse = false
+        var preset: app.opah.tv.data.NamedExportPreset? = null
+        var inspection: Job? = null
+        var picker: Dialog? = null
+        val dialog = createDialog { inspection?.cancel(); picker?.dismiss() }
+        val summary = TextView(activity).apply {
+            textSize = 15f
+            setTextColor(NativeTheme.palette.secondaryText)
+            setPadding(0, activity.dp(8), 0, activity.dp(8))
+        }
+        val start = dialogButton("") {}
+        val end = dialogButton("") {}
+        val applyRange = dialogButton(if (forReplay) "Review replay" else "Export range") {
+            dialog.dismiss()
+            if (forReplay) {
+                val camera = request.cameraName
+                if (camera != null && currentState.playback === request) {
+                    showDebugReplay(ReplaySource.Recording(camera, range.start, range.end))
+                }
+            } else runProtectedAction(PinScope.ADMINISTRATIVE_ACTIONS, "saving recordings") {
+                viewModel.saveHistoryRange(request, range, timeLapse, preset)
+            }
+        }
+        fun describe(footage: Boolean, gaps: Boolean) {
+            applyRange.isEnabled = footage
+            applyRange.alpha = if (footage) 1f else 0.5f
+            val gapLabel = if (gaps) " • Gaps will be skipped" else ""
+            val result = if (forReplay) "Review before starting on Frigate"
+                else listOfNotNull(preset?.description, "Save to Clips on Frigate").joinToString(" • ")
+            summary.text = if (footage) {
+                "${range.duration / 60} min ${range.duration % 60} sec$gapLabel • $result"
+            } else "No recording in this range"
+        }
+        fun refresh() {
+            inspection?.cancel()
+            start.text = start.context.getString(R.string.range_start_value, historyMomentLabel(range.start.toDouble()))
+            end.text = end.context.getString(R.string.range_end_value, historyMomentLabel(range.end.toDouble()))
+            historyRange = range
+            if (range.start >= first && range.end <= last && range.duration > 0) {
+                describe(range.hasFootage(clock.segments), range.hasGaps(clock.segments))
+                return
+            }
+            applyRange.isEnabled = false
+            applyRange.alpha = 0.5f
+            when {
+                range.end <= range.start -> summary.text = summary.context.getString(R.string.tv_choose_an_end_after_the_start)
+                range.end > System.currentTimeMillis() / 1000 -> summary.text = summary.context.getString(R.string.tv_choose_an_end_in_the_past)
+                else -> {
+                    val selection = range
+                    summary.text = summary.context.getString(R.string.tv_checking_available_recordings)
+                    inspection = activity.lifecycleScope.launch {
+                        delay(220)
+                        try {
+                            val coverage = viewModel.inspectHistoryExport(request, selection)
+                            if (dialog.isShowing && selection == range) describe(coverage.hasFootage, coverage.hasGaps)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            if (dialog.isShowing && selection == range) summary.text = summary.context.getString(R.string.tv_could_not_check_recordings_choose_the_dates_again)
+                        }
+                    }
+                }
+            }
+        }
+        fun editDate(editStart: Boolean) {
+            val initial = if (editStart) range.start else range.end
+            chooseRecordingTime(activity, initial, java.util.TimeZone.getDefault(),
+                show = { child -> if (dialog.isShowing) { picker = child; child.show() } },
+                onSkippedTime = { summary.text = summary.context.getString(R.string.tv_the_clock_skips_that_time_choose_another_time) },
+                onTime = { value ->
+                    range = if (editStart) range.copy(start = value) else range.copy(end = value)
+                    refresh()
+                }, use24HourClock = true)
+        }
+        fun setHere(isStart: Boolean) {
+            range = if (isStart) {
+                val value = here.coerceAtMost(last - 1)
+                HistoryRange(value, maxOf(value + 1, range.end))
+            } else {
+                val value = here.coerceAtLeast(first + 1)
+                HistoryRange(minOf(range.start, value - 1), value)
+            }
+            refresh()
+        }
+        listOf(start, end).forEach { row ->
+            row.setOnClickListener { setHere(row === start) }
+            row.setOnKeyListener { _, code, event ->
+                if (event.action != android.view.KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+                val direction = when (code) {
+                    android.view.KeyEvent.KEYCODE_DPAD_LEFT -> -1
+                    android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                    else -> return@setOnKeyListener false
+                }
+                val step = when {
+                    event.repeatCount >= 18 -> 60L
+                    event.repeatCount >= 4 -> 10L
+                    else -> 1L
+                }
+                val earliest = minOf(first, range.start, range.end - 1)
+                val latest = maxOf(last, range.end, range.start + 1)
+                range = range.adjust(row === start, direction * step, earliest, latest)
+                refresh()
+                true
+            }
+        }
+        val panel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(activity.dp(20), activity.dp(16), activity.dp(20), activity.dp(16))
+            background = activity.nativeGlassPanelBackground(strong = true)
+            addView(TextView(activity).apply {
+                text = context.getString(R.string.range_action_title, context.getString(if (forReplay) R.string.debug_selected_range else R.string.export_selected_range), request.title)
+                textSize = 20f
+                setTextColor(NativeTheme.palette.text)
+            })
+            addView(TextView(activity).apply {
+                text = context.getString(R.string.range_adjust_hint, historyMomentLabel(selected))
+                textSize = 14f
+                setTextColor(NativeTheme.palette.secondaryText)
+            })
+            addView(start, activity.dp(500), activity.dp(42))
+            addView(end, activity.dp(500), activity.dp(42))
+            if (!BuildConfig.DOCUMENTATION_MODE) {
+                addView(dialogButton("Change dates and times") {
+                    showChoiceDialog("Change dates and times", "", listOf(
+                        Triple("start", "Start", historyMomentLabel(range.start.toDouble())),
+                        Triple("end", "End", historyMomentLabel(range.end.toDouble())),
+                    )) { editDate(it == "start") }
+                }, activity.dp(500), activity.dp(42))
+            }
+            if (!forReplay && currentState.snapshot?.capabilities?.supports(FrigateFeature.CUSTOM_EXPORTS) == true) {
+                val speed = dialogButton("Speed • Original") {}
+                speed.setOnClickListener {
+                    val speeds = mutableListOf(
+                        Triple("original", "Original speed", "Keep the recorded timing"),
+                        Triple("time-lapse", "Time-lapse", "Save a faster, silent video"),
+                    )
+                    if (viewModel.offersExportPresets()) speeds.add(Triple("saved", "Saved presets", "Use settings saved on this TV"))
+                    showChoiceDialog("Export speed", "", speeds) { choice ->
+                        if (choice == "saved") {
+                            runProtectedAction(PinScope.ADMINISTRATIVE_ACTIONS, "choosing an export preset") {
+                                showExportPresets { chosen ->
+                                    if (dialog.isShowing && currentState.playback === request) {
+                                        preset = chosen
+                                        timeLapse = false
+                                        speed.text = speed.context.getString(R.string.range_preset_value, chosen.name)
+                                        refresh()
+                                        speed.requestFocus()
+                                    }
+                                }
+                            }
+                        } else {
+                            preset = null
+                            timeLapse = choice == "time-lapse"
+                            speed.text = if (timeLapse) "Speed • Time-lapse" else "Speed • Original"
+                            refresh()
+                            speed.requestFocus()
+                        }
+                    }
+                }
+                addView(speed, activity.dp(500), activity.dp(42))
+            }
+            addView(summary)
+            addView(LinearLayout(activity).apply {
+                addView(dialogButton("Set start here") { setHere(true) })
+                addView(dialogButton("Set end here") { setHere(false) })
+                addView(applyRange)
+            })
+        }
+        refresh()
+        dialog.setContentView(panel)
+        dialog.window?.setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
+        dialog.show()
+        start.requestFocus()
     }
 
     private fun showHistoryDateChoices(
@@ -1672,6 +2205,7 @@ internal class NativeOpahController(
 
     private fun showActivitySearch(state: Phase0UiState) {
         val search = state.activitySearch
+        val triggerCameras = viewModel.triggerCameras().mapTo(mutableSetOf()) { it.name }
         val filters = activitySearchDraftFilters ?: search.filters
         val capability = state.snapshot?.capabilities?.get(FrigateFeature.SEMANTIC_SEARCH)
         val available = capability?.available == true
@@ -1694,20 +2228,39 @@ internal class NativeOpahController(
                 title = event.label.humanize(),
                 subtitle = "${cameraDisplayName(event.camera, state)} • ${formatDateTime(event.startTime)}",
                 body = buildList {
+                    when (event.matchedScope) {
+                        EventSearchScope.IMAGES -> add("Matched the image")
+                        EventSearchScope.DESCRIPTIONS -> add("Matched the description")
+                        else -> Unit
+                    }
                     event.subLabel?.takeIf(String::isNotBlank)?.let { add(it.humanize()) }
                     event.description?.takeIf(String::isNotBlank)?.let(::add)
                     if (event.zones.isNotEmpty()) add("Zones: ${event.zones.joinToString { it.humanize() }}")
                     event.recognizedLicensePlate?.let { add("Plate: $it") }
                 }.joinToString(" • "),
                 thumbnail = NativeThumbnailRequest(NativeThumbnailKind.SEARCH, event.id),
-                actions = listOf(
-                    action("$key:play", "Play recording", enabled = event.hasClip) { viewModel.playSearchEvent(event) },
-                    action("$key:history", "Open recording history") {
+                actions = buildList {
+                    add(action("$key:play", "Play recording", enabled = event.hasClip) { viewModel.playSearchEvent(event) })
+                    add(action("$key:history", "Open recording history") {
                         viewModel.openHistoryAt(event.camera, event.startTime)
                         activityPage = NativeActivityPage.HISTORY
                         render(currentState)
-                    },
-                ),
+                    })
+                    if (!state.privacy.guestModeActive &&
+                        state.privacy.ownerRecognitionDisclosure == app.opah.tv.privacy.RecognitionDisclosure.SHOW_ALL &&
+                        state.snapshot?.capabilities?.supports(FrigateFeature.EVENT_METADATA_EDIT) == true) {
+                        add(action("$key:edit", "Edit details") {
+                            runProtectedAction(PinScope.ADMINISTRATIVE_ACTIONS, "editing activity details") { editEventDetails(event) }
+                        })
+                    }
+                    if (event.camera in triggerCameras && (event.objectType == null || event.objectType == "object")) {
+                        add(action("$key:trigger", "Create trigger from image") {
+                            runProtectedAction(PinScope.ADMINISTRATIVE_ACTIONS, "creating an activity trigger") {
+                                showTriggerAuthoring(event.camera, app.opah.tv.data.TriggerDraft("",event.id,event.startTime))
+                            }
+                        })
+                    }
+                },
             )
         }
         handlers["activity:search:query"] = { showSearchTextDialog(search.query) }
@@ -1715,6 +2268,14 @@ internal class NativeOpahController(
         handlers["activity:search:suggestions"] = ::showSearchSuggestions
         handlers["activity:search:recent"] = ::showRecentActivitySearches
         handlers["activity:search:more"] = { viewModel.loadMoreActivitySearch() }
+        handlers["activity:search:trigger"] = {
+            runProtectedAction(PinScope.ADMINISTRATIVE_ACTIONS, "creating an activity trigger") {
+                val choices = viewModel.triggerCameras().map { Triple(it.name,it.displayName,"") }
+                if (choices.isNotEmpty()) showPagedChoices("Create trigger from search", "Choose the camera to watch", choices) {
+                    showTriggerAuthoring(it,app.opah.tv.data.TriggerDraft("",search.query.trim()))
+                }
+            }
+        }
         val filterCount = filters.activeFilterCount()
         val tools = if (available) buildList {
             add(
@@ -1733,6 +2294,9 @@ internal class NativeOpahController(
                 ),
             )
             add(NativeBrowserTool("activity:search:suggestions", "Ideas"))
+            if (triggerCameras.isNotEmpty() && search.searchedOnce && !search.isSimilaritySearch && search.query.isNotBlank()) {
+                add(NativeBrowserTool("activity:search:trigger", "Create trigger"))
+            }
             if (state.settings.recentActivitySearches.isNotEmpty()) {
                 add(NativeBrowserTool("activity:search:recent", "Recent"))
             }
@@ -1797,12 +2361,70 @@ internal class NativeOpahController(
                 },
                 emptyBody = if (available) {
                     if (search.isSimilaritySearch) "Try another activity item or change the filters"
+                    else if (search.searchedOnce && search.filters.scope == EventSearchScope.DESCRIPTIONS) "No matching indexed descriptions. Try Images or change the filters"
                     else "Enter a search or choose a suggestion"
                 } else {
                     unavailableMessage
                 },
             ),
         )
+    }
+
+    private fun editEventDetails(event: app.opah.tv.data.model.SearchEvent) {
+        val start = currentState
+        fun stillVisible() = !activity.isFinishing && !activity.isDestroyed &&
+            route.destination == NativeDestination.ACTIVITY && activityPage == NativeActivityPage.SEARCH &&
+            currentState.privacy.epoch == start.privacy.epoch && currentState.activeProfile == start.activeProfile &&
+            currentState.activitySearch.results.any { it.id == event.id && it.camera == event.camera }
+        fun feedback(message: String) {
+            if (stillVisible()) android.widget.Toast.makeText(activity, message, android.widget.Toast.LENGTH_LONG).show()
+        }
+        activity.lifecycleScope.launch {
+            val editor = try {
+                viewModel.prepareEventEditor(event)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                feedback(error.toOpahFailure().userMessage)
+                return@launch
+            }
+            if (editor == null || !stillVisible()) return@launch
+            val service = editor.processing
+            val processing = try { service?.review() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+            if (!stillVisible()) return@launch
+            val current = editor.current
+            val fields = EventMetadataField.entries.map { field ->
+                Triple(field.name, field.label, field.value(current).ifBlank { "Empty" })
+            } + when {
+                processing == null -> emptyList()
+                processing.receipt != null -> listOf(Triple("processing", "Check requested description", processing.receipt.kind.title))
+                else -> processing.choices.map { Triple("processing-" + it.name, it.title, "") }
+            }
+            showChoiceDialog("Edit details", cameraDisplayName(event.camera, currentState), fields) { key ->
+                if (key.startsWith("processing") && service != null && processing != null) {
+                    val kind = processing.choices.singleOrNull { key == "processing-" + it.name }
+                    NativeEventProcessing(service,activity.lifecycleScope,cameraDisplayName(event.camera,currentState),
+                        ::stillVisible,{ title, detail, rows, done -> showChoiceDialog(title, detail, rows, onComplete = done) },
+                        ::feedback).open(processing,kind)
+                    return@showChoiceDialog
+                }
+                val field = EventMetadataField.valueOf(key)
+                showTextEntryDialog(field.label, "Leave empty to clear the saved value", field.value(current),
+                    multiline = field == EventMetadataField.DESCRIPTION) { value ->
+                    activity.lifecycleScope.launch {
+                        try {
+                            feedback(editor.save(field, value))
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            feedback(error.toOpahFailure().userMessage)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun showSearchTextDialog(initial: String) {
@@ -1854,6 +2476,7 @@ internal class NativeOpahController(
         val zones = (currentState.review.knownZones + results.flatMap { it.zones }).distinct().sorted()
         val plates = results.mapNotNull { it.recognizedLicensePlate?.trim()?.takeIf(String::isNotBlank) }.distinct().sorted()
         val choices = buildList {
+            if (!currentState.activitySearch.isSimilaritySearch) add(Triple("scope", "Search in", filters.scope.label))
             add(Triple("camera", "Camera", filters.cameraName?.let { cameraDisplayName(it, currentState) } ?: "All cameras"))
             if (labels.isNotEmpty()) add(Triple("label", "Object", filters.label?.humanize() ?: "All objects"))
             if (subLabels.isNotEmpty()) add(Triple("recognized", "Recognized", filters.subLabel?.humanize() ?: "All"))
@@ -1867,6 +2490,10 @@ internal class NativeOpahController(
         }
         showChoiceDialog("Search filters", "Choose only the details that matter for this search", choices) { choice ->
             when (choice) {
+                "scope" -> showChoiceDialog("Search in", "Choose what to match against your words",
+                    EventSearchScope.entries.map { scope ->
+                        Triple(scope.name, scope.label, if (scope == filters.scope) "Selected" else "")
+                    }) { value -> updateActivitySearchDraft(filters.copy(scope = EventSearchScope.valueOf(value))) }
                 "camera" -> showActivitySearchFilterChoice(
                     title = "Camera",
                     allLabel = "All cameras",
@@ -1932,13 +2559,16 @@ internal class NativeOpahController(
 
     private fun showMotionSearch(state: Phase0UiState) {
         val motion = state.motionReview
-        val cameraName = motion.cameraName ?: state.snapshot?.cameras?.firstOrNull()?.name
-        val rows = motion.results.map { result ->
+        val cameras = viewModel.motionCameras()
+        val cameraName = motion.cameraName?.takeIf { name -> cameras.any { it.name == name } } ?: cameras.firstOrNull()?.name
+        val areaName = if (motion.customRegion != null) "Custom region" else motionRegionLabel(motion.regionIndex)
+        val visibleResults = motion.results.takeIf { cameraName != null && motion.cameraName == cameraName }.orEmpty()
+        val rows = visibleResults.map { result ->
             val key = "activity:motion:result:$cameraName:${motion.regionIndex}:${result.timestamp}"
             action(
                 key = key,
                 title = formatDateTime(result.timestamp),
-                description = "${result.changedAreaPercent.toInt()}% of ${motionRegionLabel(motion.regionIndex).lowercase(Locale.US)} changed",
+                description = "${result.changedAreaPercent.toInt()}% of ${areaName.lowercase(Locale.US)} changed",
                 value = "Open history",
             ) {
                 cameraName?.let { viewModel.openHistoryAt(it, result.timestamp) }
@@ -1954,16 +2584,23 @@ internal class NativeOpahController(
                 else -> "Choose a camera and an area directly on the picture"
             },
             tabs = activityTabs(state),
-            cameras = state.snapshot?.cameras.orEmpty().map { camera ->
+            cameras = cameras.map { camera ->
                 NativeMotionCamera(camera.name, camera.displayName)
             },
             selectedCameraName = cameraName,
             regionIndex = motion.regionIndex,
+            customRegion = motion.customRegion.takeIf { cameraName == motion.cameraName },
+            scanOptions = motion.scanOptions,
+            awaitingJobId = motion.searching && (motion.jobId == null || motion.cancelling),
+            checkStatus = !motion.searching && motion.jobId != null && motion.jobState == app.opah.tv.data.model.MotionSearchJobState.UNKNOWN,
+            privacyEpoch = state.privacy.epoch,
             searching = motion.searching,
             progress = motion.progress,
             resultRows = rows,
             emptyMessage = when {
                 motion.searching -> "Searching the selected area"
+                motion.errorMessage != null -> "Scan status unavailable"
+                motion.jobState == app.opah.tv.data.model.MotionSearchJobState.CANCELLED -> "Scan cancelled"
                 motion.searchedOnce -> "No motion was found in this area"
                 else -> "Results will appear here"
             },
@@ -1993,6 +2630,21 @@ internal class NativeOpahController(
             },
             onNavigateOutLeft = root::openNavigation,
             initialBookmark = motionBookmark,
+            onPolygon = viewModel::setMotionPolygon,
+            onOptions = viewModel::setMotionScanOptions,
+            previewsDialog = { camera, options ->
+                motionPreviewsDialog(activity, options,
+                    load = { after, before -> viewModel.motionPreviews(camera, after, before) },
+                    frame = { timestamp -> viewModel.motionPreviewFrame(camera, timestamp) },
+                    openHistory = { timestamp ->
+                        if (viewModel.historyCameras().any { it.name == camera }) {
+                            viewModel.openHistoryAt(camera, timestamp)
+                            activityPage = NativeActivityPage.HISTORY
+                            render(currentState)
+                        }
+                    },
+                )
+            },
         )
         activeMotionSearch = surface
         contentHost.removeAllViews()
@@ -2113,6 +2765,10 @@ internal class NativeOpahController(
     }
 
     private fun showClips(state: Phase0UiState) {
+        if (state.privacy.guestModeActive) {
+            showGuestExit(state)
+            return
+        }
         if (
             state.privacy.pinConfigured &&
             PinScope.CLIPS_AND_INCIDENTS in state.privacy.protectedScopes &&
@@ -2125,7 +2781,7 @@ internal class NativeOpahController(
             )
             return
         }
-        if (!state.exports.loadedOnce && !state.exports.loading) viewModel.loadExports()
+        viewModel.loadExports()
         if (
             clipsPage == NativeClipsPage.INCIDENTS &&
             state.snapshot?.capabilities?.supports(FrigateFeature.EXPORT_CASES) != true
@@ -2145,6 +2801,10 @@ internal class NativeOpahController(
         handlers["clips:refresh"] = { viewModel.loadExports(force = true) }
         return buildList {
             add(NativeBrowserTab("clips:page:recordings", "Recordings", clipsPage == NativeClipsPage.RECORDINGS))
+            if (state.exports.savingArchive) {
+                handlers["clips:cancel-download"] = viewModel::cancelIncidentArchive
+                add(NativeBrowserTab("clips:cancel-download", "Cancel download", selected = false))
+            }
             if (incidentsAvailable) {
                 handlers["clips:page:incidents"] = { clipsPage = NativeClipsPage.INCIDENTS; render(currentState) }
                 add(NativeBrowserTab("clips:page:incidents", "Incidents", clipsPage == NativeClipsPage.INCIDENTS))
@@ -2200,6 +2860,9 @@ internal class NativeOpahController(
                 thumbnail = NativeThumbnailRequest(NativeThumbnailKind.CLIP, clip.id),
                 actions = buildList {
                     add(action("$key:play", "Play recording", enabled = !clip.inProgress) { viewModel.playExport(clip) })
+                    if (!clip.inProgress && offersDebugReplay(state)) {
+                        add(action("$key:replay", "Debug this range") { showDebugReplay(ReplaySource.Clip(clip)) })
+                    }
                     if (mutationsAvailable) {
                         add(action("$key:rename", "Rename", enabled = !state.exports.operationBusy) { showRenameClipDialog(clip) })
                         add(action(
@@ -2273,6 +2936,20 @@ internal class NativeOpahController(
                 body = incident.description ?: "Group related recordings together",
                 thumbnail = assigned.firstOrNull()?.let { NativeThumbnailRequest(NativeThumbnailKind.CLIP, it.id) },
                 actions = buildList {
+                    val ready = assigned.filterNot(RecordingExport::inProgress)
+                    if (actions.onSaveIncident != null && !state.privacy.guestModeActive && ready.isNotEmpty()) {
+                        add(action("$key:zip", "Save incident ZIP", "Choose where to save ${ready.size} recordings",
+                            enabled = !state.exports.operationBusy) {
+                            val summary = ready.take(4).joinToString(", ") { it.name.replace('_', ' ') } +
+                                if (ready.size > 4) " and ${ready.size - 4} more" else ""
+                            showChoiceDialog("Save incident ZIP", summary, listOf(
+                                Triple("save", "Choose destination", ""),
+                                Triple("cancel", "Cancel", ""),
+                            )) { choice ->
+                                if (choice == "save") viewModel.selectIncidentArchive(incident.id, ready)?.let(actions.onSaveIncident)
+                            }
+                        })
+                    }
                     assigned.forEachIndexed { index, clip ->
                         add(
                             action(
@@ -2419,6 +3096,10 @@ internal class NativeOpahController(
     }
 
     private fun showSettings(state: Phase0UiState) {
+        if (state.privacy.guestModeActive) {
+            showGuestExit(state)
+            return
+        }
         val page = route.settingsPage
         if (page != SettingsPage.NOTIFICATION_POPUPS) dismissNotificationPreview()
         if (activeHomeAssistantPage != page) {
@@ -2470,7 +3151,7 @@ internal class NativeOpahController(
             SettingsPage.NOTIFICATION_FRIGATE, SettingsPage.NOTIFICATION_FRIGATE_RULES -> showTvAlerts(state)
             SettingsPage.NOTIFICATION_POPUPS -> showNotificationPopups(state)
             SettingsPage.PRIVACY, SettingsPage.PRIVACY_PIN, SettingsPage.PRIVACY_AREAS,
-            SettingsPage.PRIVACY_CAMERAS -> showPrivacy(state)
+            SettingsPage.PRIVACY_CAMERAS, SettingsPage.PRIVACY_GUEST -> showPrivacy(state)
             SettingsPage.CONNECTION -> showConnections(state)
             SettingsPage.CONNECTION_FRIGATE -> showSettingsList("connection:frigate", "Frigate", "Manage the connection to your cameras", connectionRows(state))
             SettingsPage.CONNECTION_FRIGATE_ADVANCED -> showFrigateLiveRoute(state)
@@ -2804,6 +3485,23 @@ internal class NativeOpahController(
                             "Video decoders: ${stream.videoDecoderNames}\nAudio decoders: ${stream.audioDecoderNames}",
                         ),
                     )
+                }
+                val failures = playbackDiagnostics[camera.name].orEmpty()
+                    .filter { failure -> camera.streams.any { it.streamName == failure.streamName } }
+                if (failures.isNotEmpty()) {
+                    add(section("camera-diagnostics:${camera.name}:failures",
+                        activity.getString(R.string.playback_diagnostic_recent_failures)))
+                    failures.asReversed().forEachIndexed { index, failure ->
+                        add(info(
+                            "camera-diagnostics:${camera.name}:failure:$index",
+                            activity.getString(
+                                R.string.playback_diagnostic_attempt,
+                                failure.attempt,
+                                safeTechnicalIdentifier(failure.streamName),
+                            ),
+                            activity.getString(failure.reason),
+                        ))
+                    }
                 }
             }
             state.device?.let { device ->
@@ -3285,7 +3983,7 @@ internal class NativeOpahController(
         }
         val page = route.settingsPage
         val rows = buildList {
-            privacy.statusMessage?.let { add(info("privacy:status", "Privacy", it)) }
+            if (page != SettingsPage.PRIVACY_GUEST) privacy.statusMessage?.let { add(info("privacy:status", "Privacy", it)) }
             privacy.errorMessage?.let { add(info("privacy:error", "Privacy needs attention", it)) }
             if (!privacy.pinConfigured) {
                 add(action("privacy:create", "Create PIN", "Choose a 4 to 8 digit PIN for this TV", enabled = !privacy.busy) {
@@ -3328,6 +4026,35 @@ internal class NativeOpahController(
                         ) { viewModel.setPinScope(scope, scope !in privacy.protectedScopes) })
                     }
                 }
+                SettingsPage.PRIVACY_GUEST -> {
+                    if (!privacy.pinSelectionsUnlocked) {
+                        add(unlockPrivacySelections(privacy))
+                        return@buildList
+                    }
+                    val selected = state.guestSelection()
+                    val auto = privacy.startInGuestMode && privacy.guestAccount == state.guestAccountKey()
+                    val cameras = state.snapshot?.cameras.orEmpty().filterNot { it.name in privacy.privateCameraIds }
+                    val ready = selected.isNotEmpty() && !privacy.busy
+                    add(action("guest:preview", "Preview guest view", enabled = ready) {
+                        showChoiceDialog("Guest cameras", "Private cameras and recordings in Clips stay hidden",
+                            cameras.filter { it.name in selected }.map { Triple(it.name, it.displayName, "") }) {}
+                    })
+                    add(action("guest:start", "Start Guest Mode", "Until the PIN locks, anyone can leave in Settings", enabled = ready) {
+                        viewModel.configureGuest(selected, auto, start = true)
+                    })
+                    // Keep the focused row attached during a policy write. The view model rejects repeat input.
+                    add(toggle("guest:startup", "Start in Guest Mode", auto, enabled = selected.isNotEmpty() || auto) {
+                        viewModel.configureGuest(selected, !auto)
+                    })
+                    if (cameras.isEmpty()) add(info("guest:none", "No cameras available for guests"))
+                    cameras.forEach { camera ->
+                        val checked = camera.name in selected
+                        add(toggle("guest:camera:${camera.name}", camera.displayName, checked, enabled = true) {
+                            val next = if (checked) selected - camera.name else selected + camera.name
+                            viewModel.configureGuest(next, auto && next.isNotEmpty())
+                        })
+                    }
+                }
                 SettingsPage.PRIVACY_CAMERAS -> {
                     if (!privacy.pinSelectionsUnlocked) add(unlockPrivacySelections(privacy))
                     val cameras = state.snapshot?.cameras.orEmpty()
@@ -3353,15 +4080,35 @@ internal class NativeOpahController(
                     add(action("privacy:private-cameras", "Private cameras", "Choose which cameras to hide when locked") {
                         openSettingsPage(SettingsPage.PRIVACY_CAMERAS)
                     })
+                    if (state.snapshot != null) add(action("privacy:guest", "Guest Mode", "Choose cameras for visitors") {
+                        openSettingsPage(SettingsPage.PRIVACY_GUEST)
+                    })
                 }
             }
         }
         val description = when (page) {
+            SettingsPage.PRIVACY_GUEST -> "Choose cameras for visitors • New cameras stay hidden"
             SettingsPage.PRIVACY_CAMERAS -> "Hidden while the Private cameras lock is active"
             SettingsPage.PRIVACY_AREAS -> "Choose what requires the Opah PIN"
             else -> ""
         }
         showSettingsList("privacy", page.label, description, rows)
+    }
+
+    private fun showGuestExit(state: Phase0UiState) {
+        val privacy = state.privacy
+        showList("guest", "Guest Mode", "Only the cameras chosen by the owner are available", buildList {
+            privacy.errorMessage?.let { add(info("guest:error", "Guest Mode", it)) }
+            if (privacy.pinConfigured && viewModel.canLeaveGuest()) {
+                add(action("guest:lock", "Lock now", "Require the owner PIN to leave", enabled = !privacy.busy) {
+                    viewModel.lockPrivacyNow()
+                })
+            }
+            add(action("guest:leave", "Leave Guest Mode", enabled = !privacy.busy && privacy.available) {
+                if (viewModel.canLeaveGuest()) viewModel.leaveGuest()
+                else showPinDialog("Owner PIN") { viewModel.leaveGuest(it) }
+            })
+        })
     }
 
     private fun unlockPrivacySelections(privacy: app.opah.tv.ui.PrivacyUiState) =
@@ -3522,6 +4269,7 @@ internal class NativeOpahController(
                     "connection:user",
                     "Access",
                     when {
+                        profile.proxyId != null -> "Proxy sign-in"
                         profile.withoutSignIn -> "Without Frigate sign-in"
                         else -> profile.username
                     },
@@ -3538,15 +4286,77 @@ internal class NativeOpahController(
                     profile.rtspHostOverride.orEmpty(),
                     profile.rtspPort.toString(),
                     profile.withoutSignIn,
+                    profile.proxyId != null,
                 )
             })
-            add(action("connection:rtsp:advanced", "Advanced", "Change the live video route") {
+            if (profile.proxyId == null) add(action("connection:rtsp:advanced", "Advanced", "Change the live video route") {
                 openSettingsPage(SettingsPage.CONNECTION_FRIGATE_ADVANCED)
             })
             if (state.activeProfile != null) {
                 add(action("connection:server-info", "Server info", "See performance and recording space") {
                     openSettingsPage(SettingsPage.SYSTEM)
                 })
+                val administration = buildList {
+                    if (viewModel.offersExportPresets(state)) {
+                        add(Triple("presets", "Export presets", "Save video settings for History exports"))
+                    }
+                    if (state.snapshot?.capabilities?.supports(FrigateFeature.LOCAL_ACCOUNTS) == true) {
+                        add(Triple("accounts", "Local accounts", "Review the people and roles saved in Frigate"))
+                        if (state.snapshot.capabilities.supports(FrigateFeature.SERVER_CONFIGURATION)) {
+                            add(Triple("roles","Camera access roles","Choose which cameras an account can use"))
+                        }
+                    }
+                    if (state.snapshot?.capabilities?.supports(FrigateFeature.SERVER_CONFIGURATION) == true) {
+                        add(Triple("config", "Server configuration", "Review detection and recording settings"))
+                        add(Triple("cameras", "Manage cameras", "Browse camera inputs or add a camera to Frigate"))
+                        add(Triple("detectors", "Object detectors", "Review the server hardware that checks camera pictures"))
+                        add(Triple("inputs", "Camera inputs", "Choose the source for recording, detection and audio"))
+                        add(Triple("motionMasks", "Motion masks", "Draw the parts of a camera picture where motion is ignored"))
+                        add(Triple("objectMasks", "Object masks", "Choose where Frigate should ignore detected objects"))
+                        add(Triple("zones", "Zones", "Choose which parts of a camera picture count as a named area"))
+                        add(Triple("renditions", "TV-compatible streams", "Create or remove a converted camera stream"))
+                        if (state.snapshot.capabilities.supports(FrigateFeature.PROFILE_MODES)) add(Triple("modeDefinitions","Manage Modes","Edit camera settings for a Mode"))
+                    }
+                    if (state.snapshot?.capabilities?.supports(FrigateFeature.SEMANTIC_TRIGGERS) == true &&
+                        state.privacy.ownerRecognitionDisclosure == app.opah.tv.privacy.RecognitionDisclosure.SHOW_ALL) {
+                        add(Triple("triggers", "Activity triggers", "Manage what happens when future activity matches"))
+                    }
+                    if (viewModel.offersTrainingLibrary(FrigateFeature.CLASSIFIER_TRAINING)) {
+                        add(Triple("classifiers", "Train a model", "Label examples and follow Frigate’s training progress"))
+                    }
+                    if (viewModel.offersFaceLibrary()) {
+                        add(Triple("faces", "Face library", "Review examples and correct their names"))
+                    }
+                    if (state.snapshot?.capabilities?.supports(FrigateFeature.MEDIA_MAINTENANCE) == true) {
+                        add(Triple("media", "Check media files", "Find stored files no longer linked to recordings or activity"))
+                    }
+                }
+                if (!profile.withoutSignIn && !state.privacy.guestModeActive && administration.isNotEmpty()) {
+                    add(action("connection:administration", "Administration", "Manage Frigate on this server") {
+                        runProtectedAction(PinScope.ADMINISTRATIVE_ACTIONS, "server administration") {
+                            showChoiceDialog("Administration", "Tools for this Frigate server", administration) {
+                                when (it) {
+                                    "media" -> showMediaMaintenance()
+                                    "accounts" -> showLocalAccounts()
+                                    "config" -> showServerConfiguration()
+                                    "detectors" -> showServerDetectors()
+                                    "inputs" -> showCameraInputs()
+                                    "cameras" -> showCameraEnrollment()
+                                    "motionMasks" -> showCameraMasks(app.opah.tv.data.CameraMaskTarget.Motion)
+                                    "objectMasks" -> showCameraMasks(app.opah.tv.data.CameraMaskTarget.Objects())
+                                    "zones" -> showCameraZones()
+                                    "faces" -> showFaceLibrary()
+                                    "classifiers" -> showClassifierTraining()
+                                    "renditions" -> showManagedRenditions()
+                                    "triggers" -> showSemanticTriggers()
+                                    "roles" -> showCameraRoles()
+                                    "modeDefinitions" -> showModeDefinitions()
+                                    "presets" -> showExportPresets()
+                                }
+                            }
+                        }
+                    })
+                }
             }
             if (state.activeProfile != null) add(action("connection:signout", "Sign out", "Keep the server address on this TV", "Sign out") {
                 viewModel.logout(forgetServer = false)
@@ -3556,6 +4366,630 @@ internal class NativeOpahController(
                     viewModel.logout(forgetServer = true)
                 }
             })
+        }
+    }
+
+    private fun showExportPresets(message: String = "", select: ((app.opah.tv.data.NamedExportPreset) -> Unit)? = null) {
+        val account = currentState.guestAccountKey() ?: return
+        val epoch = currentState.privacy.epoch
+        val location = currentLocation()
+        val playback = currentState.playback
+        fun active() = currentLocation() == location && currentState.playback === playback &&
+            currentState.guestAccountKey() == account && currentState.privacy.epoch == epoch && viewModel.offersExportPresets()
+        activity.lifecycleScope.launch {
+            val list = try { viewModel.exportPresets(account) }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (active()) showReadingDialog("Export presets", "", "Could not verify this account's saved presets")
+                    return@launch
+                }
+            if (!active()) return@launch
+            val choices = buildList {
+                if (select == null) add(Triple("new", "Create preset", "Choose a speed, format and size"))
+                list.forEachIndexed { i, item -> add(Triple(i.toString(), item.name, item.description)) }
+            }
+            if (choices.isEmpty()) {
+                showReadingDialog("Saved presets", "", "Create a preset in Settings → Connections → Frigate → Administration")
+                return@launch
+            }
+            showPagedChoices("Export presets", message.ifBlank { "Saved for this Frigate account on this TV" }, choices) { key ->
+                if (!active()) return@showPagedChoices
+                val original = key.toIntOrNull()?.let(list::getOrNull)
+                if (select != null) {
+                    original?.let(select)
+                } else showExportPresetEditor(original,
+                    choose = { title, detail, rows, done -> if (active()) showChoiceDialog(title, detail, rows, onComplete = done) },
+                    enterName = { initial, done -> if (active()) showTextEntryDialog("Preset name", "Use up to 40 characters", initial, onComplete = done) },
+                ) { replacement ->
+                    if (active()) activity.lifecycleScope.launch {
+                        val note = try {
+                            viewModel.editExportPreset(account, original, replacement)
+                            if (replacement == null) "Preset removed" else "Preset saved"
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { "Could not save • Check for a changed preset or a name already in use" }
+                        if (active()) showExportPresets(note)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cameraAdminDialogAccess(): () -> Boolean {
+        val start = viewModel.state.value
+        val location = currentLocation()
+        return { stateJob?.isActive == true && currentLocation() == location &&
+            viewModel.state.value.activeProfile == start.activeProfile && viewModel.state.value.snapshot?.user == start.snapshot?.user &&
+            viewModel.state.value.privacy.epoch == start.privacy.epoch && !viewModel.state.value.privacy.guestModeActive }
+    }
+
+    private fun showCameraEnrollment() {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog("Manage cameras", "", message) }
+        val rows = listOf(Triple("browse", "Browse cameras", "Review the inputs for a camera"),
+            Triple("add", "Add camera", "Start or check a saved addition"),
+            Triple("refresh", "Refresh camera list", "Discover cameras after Frigate restarts"),
+            Triple("remove", "Remove camera", "Review what Frigate will delete"))
+        showPagedChoices("Manage cameras", "", rows) { action ->
+            if (!active()) return@showPagedChoices
+            when (action) {
+                "browse" -> showCameraInputs()
+                "refresh" -> viewModel.retrySavedSession()
+                "remove" -> showCameraRemoval()
+                "add" -> activity.lifecycleScope.launch {
+                    val service = try { viewModel.openCameraEnrollment() }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { note("Refresh the camera list and unlock the cameras to add a source"); return@launch }
+                    if (active()) NativeCameraEnrollment(service, activity.lifecycleScope, active,
+                        choose = { title, hint, choices, next -> if (active()) showPagedChoices(title, hint, choices, next) },
+                        enter = { title, hint, secret, next ->
+                            if (active()) showTextEntryDialog(title, hint, "", secret = secret, onComplete = next)
+                        }, note = ::note).open()
+                }
+            }
+        }
+    }
+
+    private fun showCameraRemoval(confirmed: app.opah.tv.data.CameraRemovalReview? = null) {
+        val active = cameraAdminDialogAccess()
+        val start = viewModel.state.value
+        val owner = start.snapshot?.user ?: return
+        val location = currentLocation()
+        fun note(message: String) { if (active()) showReadingDialog("Remove camera", "", message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openCameraRemoval() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Refresh the camera list and unlock the cameras to review removal"); return@launch }
+            if (!active()) return@launch
+            NativeCameraRemoval(service, activity.lifecycleScope, active,
+                choose = { title, hint, choices, next -> if (active()) showPagedChoices(title, hint, choices, next) },
+                protect = { review -> if (active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "removing a camera and its recordings") {
+                    showCameraRemoval(review)
+                } }, reopen = { camera ->
+                    val expected = owner.copy(allowedCameras = owner.allowedCameras - camera)
+                    fun sameOwner(now: Phase0UiState) = stateJob?.isActive == true && currentLocation() == location &&
+                        now.activeProfile == start.activeProfile && !now.privacy.guestModeActive &&
+                        now.privacy.epoch == start.privacy.epoch && now.snapshot?.user == expected
+                    activity.lifecycleScope.launch {
+                        val now = kotlinx.coroutines.withTimeoutOrNull(15_000) {
+                            viewModel.state.first { !sameOwner(it) ||
+                                it.snapshot?.capabilities?.supports(FrigateFeature.SERVER_CONFIGURATION) == true }
+                        }
+                        if (now != null && sameOwner(viewModel.state.value)) showCameraRemoval()
+                    }
+                }, cameraName = { cameraDisplayName(it, currentState) }, note = ::note)
+                .open(start.snapshot.cameras.map { it.name }.filter { app.opah.tv.data.editableConfigCamera(it) }, confirmed)
+        }
+    }
+
+    private fun showCameraInputs() {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog("Camera inputs", "", message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openCameraInputs() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Sign in as an administrator and unlock the cameras to review inputs"); return@launch }
+            if (!active()) return@launch
+            val editor = NativeCameraInputs(service, activity.lifecycleScope, active, name = { cameraDisplayName(it, currentState) },
+                choose = { title, hint, rows, next -> if (active()) showPagedChoices(title, hint, rows, next) }, note = ::note)
+            val cameras = currentState.snapshot?.cameras.orEmpty().filter {
+                app.opah.tv.data.editableConfigCamera(it.name) && it.name.toIntOrNull() == null
+            }
+            if (cameras.isEmpty()) note("No camera inputs are available")
+            else showPagedChoices("Camera inputs", "Choose a camera", cameras.mapIndexed { i, cam ->
+                Triple("camera$i", cam.displayName, "")
+            }) { key -> if (active()) editor.open(cameras[key.removePrefix("camera").toInt()].name) }
+        }
+    }
+
+    private fun showServerDetectors() {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog("Object detectors", "", message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openServerDetectors() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Sign in as an administrator and unlock the cameras to review detectors"); return@launch }
+            if (active()) NativeServerDetectors(service, activity.lifecycleScope, active,
+                choose = { title, hint, rows, next -> if (active()) showPagedChoices(title, hint, rows, next) },
+                enter = { title, hint, value, next -> if (active()) showTextEntryDialog(title, hint, value, onComplete = next) },
+                note = ::note, name = { cameraDisplayName(it, currentState) }).open()
+        }
+    }
+
+    private fun showClassifierTraining() {
+        val sameScreen = cameraAdminDialogAccess()
+        val active = { sameScreen() && viewModel.offersTrainingLibrary(FrigateFeature.CLASSIFIER_TRAINING) }
+        fun note(text: String) { if (active()) showReadingDialog("Train a model", "", text) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openClassifierTraining() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Sign in as an administrator and unlock the cameras to review models"); return@launch }
+            if (!active()) return@launch
+            NativeClassifierTraining(service, activity.lifecycleScope, active,
+                choose = { title, hint, rows, next -> if (active()) showPagedChoices(title, hint, rows, next) },
+                picture = { title, bitmap, rows, next ->
+                    if (active()) showChoiceDialog(title, "", rows, preview = { bitmap.takeIf { active() } },
+                        verifyPreview = { service.confirmAccess(); active() }, onComplete = next)
+                },
+                enter = { title, hint, next -> if (active()) showTextEntryDialog(title, hint, "", onComplete = next) },
+                drawRegion = { camera, original, next ->
+                    activity.lifecycleScope.launch {
+                        if (!active()) return@launch
+                        val frame = viewModel.refreshCameraImage(camera, 720).getOrNull()?.bitmap
+                        if (!active()) return@launch
+                        if (frame == null) note("Could not load this camera picture")
+                        else classifierRegionEditor(activity, createDialog(), frame, original) { crop ->
+                            if (active()) next(crop)
+                        }.show()
+                    }
+                },
+                follow = { first, read -> if (active()) followClassifierTraining(first, active, read) },
+                note = ::note, cameraName = { cameraDisplayName(it, currentState) }).open()
+        }
+    }
+
+    private fun followClassifierTraining(first: app.opah.tv.data.ClassifierProgress, active: () -> Boolean,
+        read: suspend () -> app.opah.tv.data.ClassifierProgress) {
+        var job: Job? = null
+        val dialog = createDialog { job?.cancel() }
+        val panel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(activity.dp(22), activity.dp(18), activity.dp(22), activity.dp(18))
+            background = activity.nativeGlassPanelBackground(strong = true)
+        }
+        panel.addView(TextView(activity).apply { text = first.examples.model.name; textSize = 22f; setTextColor(NativeTheme.palette.text) })
+        val status = TextView(activity).apply {
+            text = first.message; textSize = 16f; setTextColor(NativeTheme.palette.text)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        panel.addView(status)
+        val close = android.widget.Button(activity).apply {
+            text = context.getString(R.string.tv_close); isAllCaps = false; tag = "training:close"; setOnClickListener { dialog.dismiss() }
+        }
+        panel.addView(close)
+        dialog.setContentView(panel); dialog.window?.setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
+        dialog.show(); dialog.window?.setLayout(activity.dp(560), ViewGroup.LayoutParams.WRAP_CONTENT); close.requestFocus()
+        job = activity.lifecycleScope.launch {
+            var current = first
+            while (dialog.isShowing && active() && !current.completed && !current.failed && (current.training || current.request != null)) {
+                delay(4000)
+                if (!dialog.isShowing || !active()) break
+                try { current = read() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (dialog.isShowing && active()) status.text = status.context.getString(R.string.tv_connection_interrupted_checking_for_the_same_training_run)
+                    continue
+                }
+                if (active() && dialog.isShowing) status.text = current.message
+            }
+            if (dialog.isShowing && !active()) dialog.dismiss()
+        }
+    }
+
+    private fun showFaceLibrary(removal: app.opah.tv.data.ReviewedFace? = null) {
+        val sameScreen = cameraAdminDialogAccess()
+        val active = { sameScreen() && viewModel.offersFaceLibrary() }
+        val account = currentState.guestAccountKey()
+        val profile = currentState.activeProfile
+        activity.lifecycleScope.launch {
+            val library = try { viewModel.openFaceLibrary() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (active()) showReadingDialog("Face library", "", "Could not open the library • Check your access in Frigate")
+                return@launch
+            }
+            if (!active()) return@launch
+            val screen = NativeFaceLibrary(library, activity.lifecycleScope, active,
+                choose = { title, hint, rows, next -> if (active()) showPagedChoices(title, hint, rows, next) },
+                picture = { title, hint, bitmap, rows, next ->
+                    if (active()) showChoiceDialog(title, hint, rows, preview = { bitmap.takeIf { active() } },
+                        verifyPreview = { library.confirmPreviewAccess(); active() }, onComplete = next)
+                },
+                enter = { next -> if (active()) showTextEntryDialog("Name this example", "Name", "", onComplete = next) },
+                note = { message -> if (active()) showReadingDialog("Face library", "", message) },
+                protect = { reviewed ->
+                    if (active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "removing a face example") {
+                        if (currentState.guestAccountKey() == account && currentState.activeProfile == profile && viewModel.offersFaceLibrary()) {
+                            showFaceLibrary(reviewed)
+                        }
+                    }
+                })
+            if (removal == null) screen.open() else screen.confirmRemoval(removal)
+        }
+    }
+
+    private fun showSemanticTriggers() {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog("Activity triggers", "", message) }
+        val cameras = viewModel.triggerCameras()
+        if (cameras.isEmpty()) { note("No cameras are available for this action"); return }
+        showPagedChoices("Activity triggers", "Choose a camera", cameras.map { Triple(it.name,it.displayName,"") }) { camera ->
+            activity.lifecycleScope.launch {
+                val service = try { viewModel.openSemanticTriggers(camera) }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { note("Could not open this camera’s triggers"); return@launch }
+                if (active()) NativeSemanticTriggers(service,cameraDisplayName(camera,currentState),activity.lifecycleScope,active,
+                    choose = { title,detail,rows,next -> if (active()) showPagedChoices(title,detail,rows,next) },
+                    enter = { title,hint,value,next -> if (active()) showTextEntryDialog(title,hint,value,onComplete = next) },
+                    note = ::note, pending = { showTriggerAuthoring(camera,null) }, remove = { item ->
+                        runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "removing an activity trigger") { showTriggerRemoval(camera,item) }
+                    }, matching = { showTriggerMatching(camera,it,null) }).open()
+            }
+        }
+    }
+
+    private fun showTriggerAuthoring(camera: String, draft: app.opah.tv.data.TriggerDraft?) {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog("Activity trigger", "", message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openTriggerAuthoring(camera) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Could not open this camera’s triggers"); return@launch }
+            if (active()) NativeTriggerAuthoring(service,cameraDisplayName(camera,currentState),activity.lifecycleScope,active,
+                choose = { title,detail,rows,next -> if (active()) showPagedChoices(title,detail,rows,next) },
+                enter = { title,hint,value,next -> if (active()) showTextEntryDialog(title,hint,value,onComplete = next) },
+                note = ::note, formatTime = { formatDateTime(it) },useExisting = { showTriggerMatching(camera,null,it) }).open(draft)
+        }
+    }
+
+    private fun showTriggerMatching(camera: String, item: app.opah.tv.data.SemanticTriggerEntry?, replacement: app.opah.tv.data.TriggerDraft?) {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog("Matching settings", "", message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openTriggerMatching(camera) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Could not check this camera’s triggers"); return@launch }
+            if (active()) NativeTriggerMatching(service,cameraDisplayName(camera,currentState),activity.lifecycleScope,active,
+                choose = { title,detail,rows,next -> if (active()) showPagedChoices(title,detail,rows,next) },
+                enter = { title,hint,value,next -> if (active()) showTextEntryDialog(title,hint,value,onComplete = next) },
+                note = ::note, formatTime = { formatDateTime(it) }).open(item,replacement)
+        }
+    }
+
+    private fun showTriggerRemoval(camera: String, item: app.opah.tv.data.SemanticTriggerEntry?) {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog("Remove trigger", "", message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openTriggerRemovals(camera) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Could not check this camera’s triggers"); return@launch }
+            if (active()) NativeTriggerRemoval(service,cameraDisplayName(camera,currentState),activity.lifecycleScope,active,
+                choose = { title,detail,rows,next -> if (active()) showPagedChoices(title,detail,rows,next) },
+                note = ::note).open(item)
+        }
+    }
+
+    private fun showManagedRenditions() {
+        val start = viewModel.state.value
+        val location = currentLocation()
+        fun active() = stateJob?.isActive == true && currentLocation() == location &&
+            viewModel.state.value.activeProfile == start.activeProfile && viewModel.state.value.snapshot?.user == start.snapshot?.user &&
+            viewModel.state.value.privacy.epoch == start.privacy.epoch && !viewModel.state.value.privacy.guestModeActive
+        fun note(message: String) { if (active()) showReadingDialog("TV-compatible streams", "", message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openManagedRenditions() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { note("Sign in as an administrator and unlock all cameras"); return@launch }
+            if (active()) NativeManagedRenditions(activity.lifecycleScope,service,::active,{ cameraDisplayName(it,currentState) },
+                choose = { title,hint,rows,next -> if (active()) showPagedChoices(title,hint,rows,next) },
+                note = ::note,
+                protect = { remove -> if (active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "removing a TV stream", remove) },
+                play = { camera,alias -> if (!viewModel.playManagedRendition(camera,alias,::active)) note("Could not open this stream • Check Frigate and try again") }
+            ).open()
+        }
+    }
+
+    private fun showServerConfiguration() {
+        val start = currentState
+        val location = currentLocation()
+        fun active() = stateJob?.isActive == true && currentLocation() == location &&
+            currentState.activeProfile == start.activeProfile && currentState.snapshot?.user == start.snapshot?.user &&
+            currentState.privacy.epoch == start.privacy.epoch && !currentState.privacy.guestModeActive
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openServerConfiguration() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (active()) showReadingDialog("Server configuration", "", "Sign in as an administrator and unlock all cameras")
+                    return@launch
+                }
+            if (active()) NativeServerConfiguration(activity.lifecycleScope, service, ::active, { cameraDisplayName(it, currentState) },
+                choose = { title, hint, rows, next -> if (active()) showPagedChoices(title, hint, rows, next) },
+                number = { title, hint, initial, next -> if (active()) showTextEntryDialog(title, hint, initial, onComplete = next) },
+                reading = { title, hint -> if (active()) showReadingDialog(title, "", hint) },
+                protect = { save -> if (active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "changing recording retention", save) }).open()
+        }
+    }
+
+    private fun showCameraMasks(target: app.opah.tv.data.CameraMaskTarget, removal: Pair<app.opah.tv.data.CameraMaskList, String>? = null) {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog(target.title, "", message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openCameraMasks() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Sign in as an administrator and unlock the cameras to edit masks"); return@launch }
+            if (!active()) return@launch
+            val editor = NativeCameraMasks(service, activity.lifecycleScope, active,
+                choose = { title, hint, rows, next -> if (active()) showPagedChoices(title, hint, rows, next) },
+                enter = { title, hint, initial, next -> if (active()) showTextEntryDialog(title, hint, initial, onComplete = next) },
+                draw = { camera, points, next -> drawCameraArea(camera,points,active,::note,next) },
+                protectRemoval = { row, id -> if (active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "removing a " + row.target.noun) {
+                    showCameraMasks(row.target,row to id)
+                } },
+                cameraName = { cameraDisplayName(it,currentState) }, note = ::note)
+            if (removal != null) editor.removal(removal.first, removal.second)
+            else {
+                val cameras = currentState.snapshot?.cameras.orEmpty().filter { app.opah.tv.data.editableConfigCamera(it.name) }
+                showPagedChoices(target.title, "Choose a camera", cameras.map { Triple(it.name,it.displayName,"") }) {
+                    if (active()) {
+                        if (target is app.opah.tv.data.CameraMaskTarget.Objects) editor.chooseObjects(it) else editor.open(it,target)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun drawCameraArea(camera: String, points: List<app.opah.tv.data.model.MotionSearchPoint>,
+        active: () -> Boolean, note: (String) -> Unit, next: (List<app.opah.tv.data.model.MotionSearchPoint>) -> Unit) {
+        activity.lifecycleScope.launch {
+            if (!active()) return@launch
+            val bitmap = viewModel.refreshCameraImage(camera,720).getOrNull()?.bitmap
+            if (!active()) return@launch
+            if (bitmap == null) note("Could not load this camera picture • Check the camera and try again")
+            else motionPolygonEditor(activity,bitmap,points,createDialog()) { result -> if (active()) next(result) }.show()
+        }
+    }
+
+    private fun showCameraZones(removal: Pair<app.opah.tv.data.ZoneList,String>? = null) {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog("Zones","",message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openCameraZones() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Sign in as an administrator and unlock the cameras to edit zones"); return@launch }
+            if (!active()) return@launch
+            val editor = NativeCameraZones(service,activity.lifecycleScope,active,
+                choose = { title,hint,rows,next -> if (active()) showPagedChoices(title,hint,rows,next) },
+                enter = { title,hint,value,next -> if (active()) showTextEntryDialog(title,hint,value,onComplete=next) },
+                draw = { camera,points,next -> drawCameraArea(camera,points,active,::note,next) },
+                protect = { data,id -> if (active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS,"removing a zone") {
+                    showCameraZones(data to id)
+                } },
+                name = { cameraDisplayName(it,currentState) }, note = ::note)
+            if (removal != null) editor.removal(removal.first,removal.second)
+            else {
+                val cameras = currentState.snapshot?.cameras.orEmpty().filter { app.opah.tv.data.editableConfigCamera(it.name) }
+                showPagedChoices("Zones","Choose a camera",cameras.map { Triple(it.name,it.displayName,"") }) { if (active()) editor.open(it) }
+            }
+        }
+    }
+
+    private fun showModeDefinitions(removal: app.opah.tv.data.ModeReading? = null) {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog("Manage Modes","",message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openModeDefinitions() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Sign in as an administrator and unlock all cameras to edit Modes"); return@launch }
+            if (!active()) return@launch
+            val editor = NativeModeDefinitions(service,activity.lifecycleScope,active,
+                choose = { title,detail,rows,next -> if (active()) showPagedChoices(title,detail,rows,next) },
+                enter = { title,hint,initial,next -> if (active()) showTextEntryDialog(title,hint,initial,onComplete=next) },
+                protectRemoval = { row -> if (active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS,"removing a Mode") { showModeDefinitions(row) } },
+                cameraName = { cameraDisplayName(it,currentState) },refreshModes = { viewModel.loadModes(force=true) },note = ::note)
+            if (removal == null) editor.open() else editor.removal(removal)
+        }
+    }
+
+    private fun showCameraRoles(reviewed: app.opah.tv.data.CameraRoleReview? = null, remove: Boolean = false) {
+        val active = cameraAdminDialogAccess()
+        fun note(message: String) { if (active()) showReadingDialog("Camera access roles","",message) }
+        activity.lifecycleScope.launch {
+            val service = try { viewModel.openCameraRoles() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { note("Sign in as an administrator and unlock all cameras to manage roles"); return@launch }
+            if (!active()) return@launch
+            val roles = NativeCameraRoles(service,activity.lifecycleScope,active,
+                choose = { title,detail,rows,next -> if (active()) showPagedChoices(title,detail,rows,next) },
+                enter = { title,hint,initial,next -> if (active()) showTextEntryDialog(title,hint,initial,onComplete=next) },
+                protect = { role,deleting -> if (active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS,"changing camera access") {
+                    showCameraRoles(role,deleting)
+                } }, name = { cameraDisplayName(it,currentState) },note = ::note)
+            if (reviewed == null) roles.open() else roles.edit(reviewed,remove)
+        }
+    }
+
+    private fun showLocalAccounts(message: String = "") {
+        val starting = currentState
+        val origin = route
+        fun active() = currentState.activeProfile == starting.activeProfile && !currentState.privacy.guestModeActive &&
+            currentState.snapshot?.user == starting.snapshot?.user && route == origin
+        activity.lifecycleScope.launch {
+            val list = try { viewModel.openLocalAccounts().load() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (active()) showReadingDialog("Local accounts", "Could not open local accounts", "Check the Frigate connection and unlock all cameras")
+                    return@launch
+                }
+            if (!active()) return@launch
+            if (!list.enabled) {
+                showReadingDialog("Local accounts", "Frigate local sign-in is off", "Manage access on the server or with its sign-in provider")
+                return@launch
+            }
+            fun change(self: Boolean = false, write: suspend (app.opah.tv.data.LocalAccounts) -> String) {
+                if (!active()) return
+                activity.lifecycleScope.launch {
+                    val note = try { write(viewModel.openLocalAccounts()) }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { "Could not confirm the change • Review the account in Frigate" }
+                    if (self) {
+                        if (active()) android.widget.Toast.makeText(activity, note, android.widget.Toast.LENGTH_LONG).show()
+                        viewModel.signOutAfterAccountChange(starting.activeProfile, starting.snapshot?.user?.username)
+                    } else if (active()) showLocalAccounts(note)
+                }
+            }
+            fun password(name: String, accepted: (String) -> Unit) {
+                showTextEntryDialog("New password", "Enter at least 12 characters for $name", "", secret = true) { value ->
+                    if (active() && value.codePointCount(0, value.length) >= 12) accepted(value)
+                    else if (active()) showLocalAccounts("Use at least 12 characters for the password")
+                }
+            }
+            val rows = list.accounts.mapIndexed { index, user -> Triple("user:$index", user.name, user.role) } +
+                Triple("create", "Add local account", "")
+            showPagedChoices("Local accounts", message.ifEmpty { "Manage accounts stored by Frigate" }, rows) { key ->
+                if (key == "create") {
+                    showTextEntryDialog("Account name", "Use letters, numbers, dots or underscores", "") { name ->
+                        if (!active()) return@showTextEntryDialog
+                        if (!app.opah.tv.data.validLocalUsername(name) || list.accounts.any { it.name == name }) {
+                            showLocalAccounts("Choose a valid, unused account name")
+                            return@showTextEntryDialog
+                        }
+                        val roles = list.roles.sortedBy { it != "viewer" }
+                        showPagedChoices("New account role", name, roles.mapIndexed { i, role -> Triple(i.toString(), role, "") }) { key ->
+                            val role = roles[key.toInt()]
+                            showChoiceDialog("Add local account?", "$name • $role", listOf(
+                                Triple("back", "Go back", ""), Triple("add", "Set password and add", ""))) {
+                                if (it == "add" && active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "adding an account") {
+                                    password(name) { value -> change { it.create(name, role, value) } }
+                                }
+                            }
+                        }
+                    }
+                    return@showPagedChoices
+                }
+                val account = list.accounts[key.substringAfter(':').toInt()]
+                val roles = (if (account.name == "admin") emptyList() else list.roles.mapIndexed { index, role ->
+                    Triple("role:$index", role, if (role == account.role) "Current role" else "")
+                }) + listOfNotNull(Triple("password", "Reset password", ""), Triple("remove", "Remove account", "").takeIf { account.name != "admin" })
+                showPagedChoices("Manage ${account.name}", "Current role • ${account.role}", roles) choose@{ choice ->
+                    if (choice == "password" || choice == "remove") {
+                        val self = account.name == starting.snapshot?.user?.username
+                        val remove = choice == "remove"
+                        val detail = if (remove) "This removes ${account.name} from Frigate" else "This replaces the password for ${account.name}"
+                        showChoiceDialog(if (remove) "Remove account?" else "Reset password?", detail + if (self) " • This is your account" else "",
+                            listOf(Triple("back", "Go back", ""), Triple("confirm", if (remove) "Remove account" else "Set new password", ""))) {
+                            if (it == "confirm" && active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "changing an account") {
+                                if (remove) change(self) { it.remove(account) }
+                                else password(account.name) { value -> change { it.changePassword(account, value) } }
+                            }
+                        }
+                        return@choose
+                    }
+                    val role = list.roles[choice.substringAfter(':').toInt()]
+                    if (role == account.role) {
+                        showLocalAccounts()
+                    } else {
+                        val self = account.name == starting.snapshot?.user?.username
+                        val detail = "${account.name} • ${account.role} → $role" + if (self) " • You will sign in again to use your new permissions" else ""
+                        showChoiceDialog("Change Frigate role?", detail, listOf(
+                            Triple("keep", "Keep current role", ""), Triple("change", "Change role", ""),
+                        )) { confirm ->
+                            if (confirm == "change" && active()) runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "changing a role") {
+                                change(self) { it.changeRole(account, role) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showPagedChoices(title: String, description: String, rows: List<Triple<String, String, String>>, selected: (String) -> Unit) {
+        val pages = rows.chunked(12)
+        fun show(page: Int) {
+            val choices = buildList {
+                if (page > 0) add(Triple("previous", "Previous page", ""))
+                addAll(pages[page])
+                if (page + 1 < pages.size) add(Triple("next", "Next page", ""))
+            }
+            val hint = if (pages.size > 1) "$description • Page ${page + 1} of ${pages.size}" else description
+            showChoiceDialog(title, hint, choices) { key ->
+                when (key) { "previous" -> show(page - 1); "next" -> show(page + 1); else -> selected(key) }
+            }
+        }
+        show(0)
+    }
+
+    private fun showMediaMaintenance() {
+        val origin = currentState.activeProfile
+        val startingRoute = route
+        activity.lifecycleScope.launch {
+            val access = try { viewModel.openMediaMaintenance() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (currentState.activeProfile == origin && !currentState.privacy.guestModeActive) {
+                        android.widget.Toast.makeText(activity, "Unlock all cameras and sign in as an administrator", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                    return@launch
+                }
+            if (currentState.activeProfile != origin || currentState.privacy.guestModeActive || route != startingRoute) return@launch
+            var poll: Job? = null
+            val dialog = createDialog { poll?.cancel() }
+            showMediaMaintenanceDialog(activity, dialog, access, track = { poll = it }) { summary, confirm ->
+                runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "cleaning up media files") {
+                    showChoiceDialog("Remove unlinked files?", summary, listOf(
+                        Triple("keep", "Keep files", ""), Triple("clean", "Remove unlinked files", "Applies to the selected media types on this server"),
+                    )) { if (it == "clean" && dialog.isShowing) confirm() }
+                }
+            }
+        }
+    }
+
+    private fun offersDebugReplay(state: Phase0UiState): Boolean = !state.privacy.guestModeActive &&
+        state.activeProfile?.withoutSignIn == false && state.snapshot?.capabilities?.supports(FrigateFeature.DEBUG_REPLAY) == true &&
+        state.privacy.ownerRecognitionDisclosure == app.opah.tv.privacy.RecognitionDisclosure.SHOW_ALL
+
+    private fun showDebugReplay(source: ReplaySource) {
+        val origin = currentLocation()
+        val profile = currentState.activeProfile
+        runProtectedAction(PinScope.ADMINISTRATIVE_ACTIONS, "opening detector replay") {
+            val epoch = currentState.privacy.epoch
+            fun active() = currentLocation() == origin && currentState.activeProfile == profile &&
+                currentState.privacy.epoch == epoch && offersDebugReplay(currentState)
+            activity.lifecycleScope.launch {
+                val session = try { viewModel.openDebugReplay(source) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) {
+                        if (currentLocation() == origin && currentState.activeProfile == profile && offersDebugReplay(currentState)) {
+                            android.widget.Toast.makeText(activity, "Unlock camera, History and Clips access to view a shared replay", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                        return@launch
+                    }
+                if (!active()) return@launch
+                var poll: Job? = null
+                val dialog = createDialog { poll?.cancel() }
+                showDebugReplayDialog(activity, dialog, session, source, { cameraDisplayName(it, currentState) },
+                    chooseOverlays = { selected, toggle ->
+                        showChoiceDialog("Detector overlays", "Choose a layer to show or hide", ReplayOverlay.entries.map {
+                            Triple(it.name, it.label, if (it in selected) "Shown" else "Hidden")
+                        }) { if (active() && dialog.isShowing) toggle(ReplayOverlay.valueOf(it)) }
+                    },
+                    confirmStop = { range, confirmed ->
+                        runProtectedAction(PinScope.DESTRUCTIVE_ACTIONS, "stopping the shared replay") {
+                            showChoiceDialog("Stop the replay for everyone?", range, listOf(
+                                Triple("keep", "Leave running", ""), Triple("stop", "Stop shared replay", "Ends the current replay on this server"),
+                            )) { if (it == "stop" && dialog.isShowing) confirmed() }
+                        }
+                    }, track = { poll = it })
+            }
         }
     }
 
@@ -3813,8 +5247,8 @@ internal class NativeOpahController(
 
     private fun showCameraGroup(state: Phase0UiState) {
         val group = requireNotNull(state.cameraGroupView)
-        val surfaceKey = "surface:group:${group.title}:${group.streams.joinToString { it.camera.name }}"
-        if (activeSurfaceKey == surfaceKey && activeCameraGroup != null) return
+        val surfaceKey = "surface:group:${group.title}:${group.alternate}:${group.streams.joinToString { it.camera.name }}"
+        if (activeSurfaceKey == surfaceKey && activeCameraGroup?.state === group) return
         clearActiveSurface()
         setNavigationVisible(false)
         setContentInsets(fullScreen = true)
@@ -3833,6 +5267,9 @@ internal class NativeOpahController(
             onEnterPictureInPicture = actions.onEnterPictureInPicture,
             onStartMonitor = viewModel::startMonitorMode,
             onBack = viewModel::closeCameraGroup,
+            onChangeConnection = { viewModel.changeGroupConnection(group) },
+            device = state.device,
+            prepareGroupLive = { stream -> viewModel.prepareGroupHttpLive(group, stream) },
         )
         activeCameraGroup = surface
         contentHost.removeAllViews()
@@ -3926,6 +5363,7 @@ internal class NativeOpahController(
                 }.joinToString(" • "),
             )
         } else if (
+            request.historyClock == null &&
             request.kind == app.opah.tv.playback.PlaybackKind.RECORDED &&
             request.recordingStartTime != null
         ) {
@@ -3945,9 +5383,31 @@ internal class NativeOpahController(
             initialFeedbackPending = feedbackPending,
             initialLiveRecoveryActions = liveRecoveryActions(state, request),
             prepareHttpLive = viewModel::prepareAuthenticatedHttpLive,
-            pictureInPictureAvailable = actions.pictureInPictureAvailable && !request.compatibilityTest && request.httpsLiveRequestId == null,
+            onWebRtcFallback = { id -> viewModel.recoverHttpsPlayback(id, webRtcFailed = true) },
+            recordedClient = {
+                val container = (activity.application as app.opah.tv.OpahApplication).container
+                state.activeProfile?.let(container.proxyConnections::client) ?: container.httpClient
+            },
+            pictureInPictureAvailable = actions.pictureInPictureAvailable && !request.compatibilityTest,
             onEnterPictureInPicture = actions.onEnterPictureInPicture,
             onCompatibilityTestStatus = viewModel::reportPlaybackCompatibilityStatus,
+            onPlaybackDiagnostics = { failures ->
+                val cameraName = request.cameraName
+                val latest = viewModel.state.value
+                if (cameraName != null && latest.playback === request &&
+                    latest.activeProfile == state.activeProfile && latest.privacy.epoch == state.privacy.epoch &&
+                    !latest.privacy.guestModeActive && latest.privacy.available &&
+                    currentState.snapshot?.cameras?.any { it.name == cameraName } == true
+                ) {
+                    playbackDiagnostics.remove(cameraName)
+                    if (failures.isNotEmpty()) {
+                        playbackDiagnostics[cameraName] = failures
+                        if (playbackDiagnostics.size > 12) {
+                            playbackDiagnostics.remove(playbackDiagnostics.keys.first())
+                        }
+                    }
+                }
+            },
             onClose = {
                 viewModel.closePlayback()
                 if (request.compatibilityTest) viewModel.loadCameraPlaybackCompatibilityChoices()
@@ -4034,35 +5494,65 @@ internal class NativeOpahController(
                 viewModel.canPlayUsingHttps(camera, request.liveStreamName)) {
                 { viewModel.recoverLiveUsingHttps(requestId) }
             } else null,
-            chooseConnection = if (https && camera != null) {
+            chooseConnection = if (https && camera != null && state.activeProfile?.proxyId == null) {
                 { showChoiceDialog("Choose a connection", "Use the standard connection for this camera",
                     listOf(Triple("standard", "Standard connection", ""))) { viewModel.recoverHttpsPlayback(requestId, standardConnection = true) } }
             } else null,
             chooseStream = if (options.any { it.streamName != request.liveStreamName }) {
-                { showLiveStreamRecovery(requestId) }
+                { showVideoStreams(request, recovering = true) }
             } else null,
         )
     }
 
-    private fun liveRecoveryOptions(state: Phase0UiState, request: app.opah.tv.playback.PlaybackRequest) =
-        state.snapshot?.cameras?.firstOrNull {
-            it.name == request.cameraName && it.name in state.snapshot.user.allowedCameras
-        }?.streams.orEmpty().filter {
-            it.metadata?.available != false && (request.httpsLiveRequestId == null ||
-                app.opah.tv.playback.httpLiveUri(state.activeProfile?.apiBaseUrl.orEmpty(), it.streamName) != null)
-        }.distinctBy { it.streamName }
+    private fun liveRecoveryOptions(state: Phase0UiState, request: PlaybackRequest): List<LiveStreamOption> {
+        val snapshot = state.snapshot ?: return emptyList()
+        val camera = snapshot.cameras.firstOrNull {
+            it.name == request.cameraName && it.name in snapshot.user.allowedCameras
+        } ?: return emptyList()
+        val streams = camera.streams.filter { it.metadata?.available != false }.distinctBy { it.streamName }
+        if (request.httpsLiveRequestId == null) return streams
+        val supportedMimes = state.device?.codecs.orEmpty().filter { it.supported }.map { it.mimeType }.toSet()
+        return streams.filter { stream ->
+            val mime = stream.metadata?.videoCodec?.mimeType
+            (mime == null || mime in supportedMimes) &&
+                app.opah.tv.playback.httpLiveUri(state.activeProfile?.apiBaseUrl.orEmpty(), stream.streamName) != null
+        }
+    }
 
-    private fun showLiveStreamRecovery(requestId: String) {
-        val state = viewModel.state.value
-        val request = state.playback?.takeIf { (it.httpsLiveRequestId ?: it.liveCompatibilityRequestId) == requestId } ?: return
-        val options = liveRecoveryOptions(state, request).filter { it.streamName != request.liveStreamName }
-        if (options.isEmpty()) return
-        showChoiceDialog("Choose another stream", "Use a different configured stream for this viewing session",
-            options.map { Triple(it.streamName, it.label, "") },
-        ) { name ->
-            if (request.httpsLiveRequestId != null) {
-                viewModel.recoverHttpsPlayback(requestId, name)
-            } else viewModel.recoverLivePlayback(requestId, name)
+    private fun showVideoStreams(request: PlaybackRequest, recovering: Boolean = false) {
+        val state = viewModel.state.value.projectForPrivacy()
+        if (state.playback !== request) return
+        val streams = liveRecoveryOptions(state, request)
+        if (streams.isEmpty() || !recovering && streams.size < 2) return
+        val playing = if (BuildConfig.DOCUMENTATION_MODE) request.liveStreamName else activePlayback?.playingLiveStreamName
+        val compatible = if (recovering && state.snapshot?.capabilities?.supports(FrigateFeature.COMPATIBLE_STREAM_SELECTION) == true) {
+            app.opah.tv.playback.compatibleTvStreams(request.cameraName.orEmpty(), request.liveStreamName, streams)
+        } else emptyList()
+        val options = (compatible + streams).distinctBy { it.streamName }
+        val menu = options.mapIndexed { index, stream ->
+            val resolution = stream.metadata?.let { media ->
+                val width = media.width ?: return@let null
+                val height = media.height ?: return@let null
+                "$width × $height"
+            }
+            val details = listOfNotNull(
+                activity.getString(R.string.native_live_stream_playing).takeIf { stream.streamName == playing },
+                resolution,
+            ).joinToString(" • ")
+            Triple(index.toString(), stream.label, details)
+        }
+        showPagedChoices(activity.getString(R.string.native_live_stream), activity.getString(R.string.native_live_stream_session), menu) { key ->
+            val name = options[key.toInt()].streamName
+            val latest = viewModel.state.value.projectForPrivacy()
+            if (latest.playback !== request || name == activePlayback?.playingLiveStreamName) return@showPagedChoices
+            val option = liveRecoveryOptions(latest, request).firstOrNull { it.streamName == name } ?: return@showPagedChoices
+            when {
+                request.httpsLiveRequestId != null -> viewModel.recoverHttpsPlayback(request.httpsLiveRequestId, name)
+                request.liveCompatibilityRequestId != null -> viewModel.recoverLivePlayback(request.liveCompatibilityRequestId, name)
+                BuildConfig.DOCUMENTATION_MODE -> latest.snapshot?.cameras?.firstOrNull { it.name == request.cameraName }
+                    ?.let { viewModel.playStream(it, option) }
+                else -> Unit
+            }
         }
     }
 
@@ -4072,7 +5562,23 @@ internal class NativeOpahController(
         val cameras = snapshot?.cameras.orEmpty()
         val controls = mutableListOf<NativePlaybackControl>()
         if (request.kind == app.opah.tv.playback.PlaybackKind.LIVE) {
+            val id = request.httpsLiveRequestId ?: request.liveCompatibilityRequestId
+            if ((id != null || BuildConfig.DOCUMENTATION_MODE) &&
+                snapshot?.capabilities?.supports(FrigateFeature.COMPATIBLE_STREAM_SELECTION) == true &&
+                liveRecoveryOptions(state, request).size > 1
+            ) {
+                controls += NativePlaybackControl("video-stream", activity.getString(R.string.native_live_stream)) {
+                    showVideoStreams(request)
+                }
+            }
             val (previous, next) = cameraNeighbors(cameras, request.cameraName ?: state.activeCameraName)
+            val selectedCamera = cameras.firstOrNull { it.name == request.cameraName }
+            if (!request.receiveOnlyWebRtc && selectedCamera != null && request.liveStreamName != null &&
+                viewModel.canPlayUsingWebRtc(selectedCamera, request.liveStreamName)) {
+                controls += NativePlaybackControl("low-delay", "Low-delay video") {
+                    if (viewModel.state.value.playback === request) viewModel.playUsingHttps(selectedCamera, request.liveStreamName, webRtc = true)
+                }
+            }
             previous?.let { camera ->
                 controls += NativePlaybackControl("previous", "Previous: ${camera.displayName}") {
                     viewModel.playAutomatic(camera)
@@ -4149,11 +5655,58 @@ internal class NativeOpahController(
                 ) { viewModel.setReviewReviewed(item, !item.hasBeenReviewed) }
             }
             val historySaveKey = request.recordingSaveKey
-            if (activityItem != null || historySaveKey != null) {
+            val canExportHistory = historySaveKey != null && !state.privacy.guestModeActive &&
+                (BuildConfig.DOCUMENTATION_MODE || snapshot?.capabilities?.supports(FrigateFeature.RECORDING_EXPORT) == true)
+            if (request.historyClock != null && !BuildConfig.DOCUMENTATION_MODE) {
+                if (cameras.size > 1) {
+                    controls += NativePlaybackControl("history-camera", "Switch camera at this time") {
+                        activePlayback?.pauseHistory()?.let { showMomentCameras(request, it) }
+                    }
+                }
+                if (viewModel.historyLink(request, request.historyClock.mediaStart) != null) {
+                    controls += NativePlaybackControl("history-share", "Share time") {
+                        activePlayback?.pauseHistory()?.let { showMomentShare(request, it) }
+                    }
+                }
+                if (canExportHistory) {
+                    controls += NativePlaybackControl("history-range", "Export range",
+                        enabled = state.history.savingSlotStartTime == null) {
+                        activePlayback?.pauseHistory()?.let { showMomentRange(request, it) }
+                    }
+                }
+                if (offersDebugReplay(state)) {
+                    controls += NativePlaybackControl("history-replay", "Debug this range") {
+                        activePlayback?.pauseHistory()?.let { showMomentRange(request, it, forReplay = true) }
+                    }
+                }
+                if (snapshot?.capabilities?.supports(FrigateFeature.HISTORY_TRACKING) == true) {
+                    controls += NativePlaybackControl("history-tracking", "Show tracking") {
+                        activePlayback?.pauseHistory()?.let { openHistoryTracking(request) }
+                    }
+                }
+                if (!state.privacy.guestModeActive && state.activeProfile?.withoutSignIn == false &&
+                    snapshot?.capabilities?.supports(FrigateFeature.PLUS_FRAME_SUBMISSION) == true &&
+                    state.privacy.ownerRecognitionDisclosure == app.opah.tv.privacy.RecognitionDisclosure.SHOW_ALL) {
+                    controls += NativePlaybackControl("history-plus", "Submit frame") {
+                        val surface = activePlayback
+                        surface?.pauseHistory()?.let {
+                            runProtectedAction(PinScope.ADMINISTRATIVE_ACTIONS, "submitting a frame") {
+                                activity.lifecycleScope.launch {
+                                    val selected = surface.settledHistoryFrame()
+                                    if (activePlayback !== surface || currentState.playback !== request || openDialogCount > 0) return@launch
+                                    if (selected != null) openPlusFrame(surface, request, selected)
+                                    else android.widget.Toast.makeText(activity, "Pause on a recorded frame first", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (activityItem != null || canExportHistory) {
                 val saving = if (activityItem != null) {
                     state.review.savingClipItemId == activityItem.id
                 } else {
-                    state.history.savingSlotStartTime == request.recordingStartTime
+                    state.history.savingSlotStartTime != null
                 }
                 val saved = if (activityItem != null) {
                     activityItem.id in state.review.savedClipItemIds
@@ -4213,7 +5766,9 @@ internal class NativeOpahController(
                 selected = stretched,
             ) { viewModel.updateCameraStretch(preferenceKey, !stretched) }
         }
-        return controls
+        return if (state.privacy.guestModeActive) controls.filter {
+            it.key in setOf("previous", "rewind", "next", "history-camera", "return-live", "next-activity")
+        } else controls
     }
 
     private fun showList(
@@ -4362,6 +5917,11 @@ internal class NativeOpahController(
     }
 
     private fun clearActiveSurface() {
+        trackingLoad?.cancel()
+        trackingLoad = null
+        historySwitch?.cancel()
+        historySwitch = null
+        historyRange = null
         dismissNotificationPreview()
         activeGuidedSetup?.close()
         activeGuidedSetup = null
@@ -4942,9 +6502,19 @@ internal class NativeOpahController(
         title: String,
         explanation: String,
         choices: List<Triple<String, String, String>>,
+        preview: (suspend (String) -> Bitmap?)? = null,
+        verifyPreview: (suspend () -> Boolean)? = null,
         onComplete: (String) -> Unit,
     ) {
-        val dialog = createDialog()
+        var previewJob: Job? = null
+        var accessJob: Job? = null
+        val picture = preview?.let { ImageView(activity).apply { scaleType = ImageView.ScaleType.FIT_CENTER } }
+        val dialog = createDialog {
+            previewJob?.cancel()
+            accessJob?.cancel()
+            picture?.setImageDrawable(null)
+        }
+        if (verifyPreview != null) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(activity.dp(22), activity.dp(18), activity.dp(22), activity.dp(18))
@@ -4973,20 +6543,45 @@ internal class NativeOpahController(
         } }
         val adapter = NativeListAdapter(
             onActivate = { key -> choiceHandlers[key]?.invoke() },
-            onFocused = { _, _ -> Unit },
+            onFocused = { key, _ ->
+                if (picture != null) {
+                    previewJob?.cancel()
+                    picture.setImageDrawable(null)
+                    previewJob = activity.lifecycleScope.launch {
+                        delay(220)
+                        val bitmap = runCatching { preview(key.removePrefix("choice:")) }.getOrNull()
+                        if (dialog.isShowing && kotlinx.coroutines.currentCoroutineContext().isActive) {
+                            picture.setImageBitmap(bitmap)
+                        }
+                    }
+                }
+            },
         )
         recycler.addNativeFlatDividers()
         recycler.adapter = adapter
         adapter.submitList(choices.map { choice -> actionModel("choice:${choice.first}", choice.second, choice.third) }) {
             recycler.post { recycler.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus() }
         }
-        container.addView(
-            recycler,
-            LinearLayout.LayoutParams(
-                activity.dp(650),
-                activity.dp(nativeDialogListHeightDp(choices.size)),
-            ),
-        )
+        val height = activity.dp(nativeDialogListHeightDp(choices.size))
+        if (verifyPreview != null) accessJob = activity.lifecycleScope.launch {
+            while (isActive) {
+                delay(30_000)
+                if (!dialog.isShowing) break
+                if (!runCatching { verifyPreview() }.getOrDefault(false)) {
+                    dialog.dismiss()
+                    break
+                }
+            }
+        }
+        if (picture == null) {
+            container.addView(recycler, activity.dp(650), height)
+        } else {
+            container.addView(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(recycler, activity.dp(390), height)
+                addView(picture, activity.dp(256), activity.dp(144))
+            })
+        }
         dialog.setContentView(container)
         dialog.window?.setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
         dialog.show()
@@ -5087,9 +6682,11 @@ internal class NativeOpahController(
         explanation: String,
         initial: String,
         multiline: Boolean = false,
+        secret: Boolean = false,
         onComplete: (String) -> Unit,
     ) {
         val dialog = createDialog()
+        if (secret) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val input = EditText(activity).apply {
             setText(initial)
             setSelection(text.length)
@@ -5099,14 +6696,23 @@ internal class NativeOpahController(
             setTextColor(NativeTheme.palette.text)
             setHintTextColor(NativeTheme.palette.secondaryText)
             setSingleLine(!multiline)
+            if (secret) {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                isSaveEnabled = false
+                if (android.os.Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            }
             maxLines = if (multiline) 3 else 1
             gravity = if (multiline) Gravity.TOP or Gravity.START else Gravity.CENTER_VERTICAL
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            if (secret && android.os.Build.VERSION.SDK_INT >= 26) {
+                imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            }
             background = activity.nativeFlatFieldBackground()
             setPadding(activity.dp(12), activity.dp(8), activity.dp(12), activity.dp(8))
         }
         val complete = {
-            val value = input.text.toString().trim()
+            val value = if (secret) input.text.toString() else input.text.toString().trim()
+            if (secret) input.text.clear()
             dialog.dismiss()
             onComplete(value)
         }
@@ -5166,6 +6772,7 @@ internal class NativeOpahController(
         initialRtspHost: String,
         initialRtspPort: String,
         initialWithoutSignIn: Boolean = false,
+        initialProxy: Boolean = false,
     ) {
         var submission: ConnectionFormSubmission? = null
         var clearPassword: (() -> Unit)? = null
@@ -5194,7 +6801,9 @@ internal class NativeOpahController(
             ),
             dialogTextField("8554", initialRtspPort, InputType.TYPE_CLASS_NUMBER),
         )
-        clearPassword = { fields[2].text?.clear() }
+        var updateProxyVisibility: () -> Unit = {}
+        val proxy = NativeProxySignIn(activity, initialProxy, { updateProxyVisibility() }) { prepareDialogKeyboard(dialog, it) }
+        clearPassword = { fields[2].text?.clear(); proxy.clearSecrets() }
         fields.forEachIndexed { index, field -> field.tag = "connection:field:$index" }
         fields.forEachIndexed { index, field ->
             field.imeOptions = if (index == 0 || index == 1 || index == 3) {
@@ -5222,7 +6831,7 @@ internal class NativeOpahController(
             visibility = View.GONE
         }
         fun isInternalPort() = ConnectionProfileFactory.targetsDefaultInternalPort(fields[0].text.toString())
-        fun withoutSignIn() = isInternalPort() || useNoSignIn
+        fun withoutSignIn() = !proxy.selected && (isInternalPort() || useNoSignIn)
         val credentials = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             addView(labeledDialogField("Username", fields[1]))
@@ -5239,7 +6848,9 @@ internal class NativeOpahController(
             if (noSignIn) fields[2].text?.clear()
             credentials.visibility = if (noSignIn) View.GONE else View.VISIBLE
             noSignInNotice.visibility = if (noSignIn) View.VISIBLE else View.GONE
-            accessChoice.visibility = if (isInternalPort()) View.GONE else View.VISIBLE
+            accessChoice.visibility = if (isInternalPort() || proxy.selected) View.GONE else View.VISIBLE
+            fields[1].hint = if (proxy.selected) "Frigate username, if required" else "Your Frigate account"
+            fields[2].hint = if (proxy.selected) "Frigate password, if required" else "Your Frigate password"
             accessChoice.setText(if (useNoSignIn) R.string.frigate_connect_without_sign_in_on
                 else R.string.frigate_connect_without_sign_in_off)
         }
@@ -5286,7 +6897,8 @@ internal class NativeOpahController(
             } else {
                 "Live video address  •  Same as Frigate (recommended)"
             }
-            liveVideoFields.visibility = if (differentLiveVideoAddress) View.VISIBLE else View.GONE
+            liveVideoChoice.isVisible = !proxy.selected
+            liveVideoFields.visibility = if (differentLiveVideoAddress && !proxy.selected) View.VISIBLE else View.GONE
             liveVideoChoice.contentDescription = if (differentLiveVideoAddress) {
                 "Live video uses a different address, select to use the Frigate address"
             } else {
@@ -5317,6 +6929,7 @@ internal class NativeOpahController(
                 ),
             )
             addView(accessChoice)
+            addView(proxy.view)
             addView(noSignInNotice)
             addView(credentials)
             addView(liveVideoChoice)
@@ -5324,6 +6937,7 @@ internal class NativeOpahController(
         }
         updateCredentialFields()
         updateLiveVideoAddressChoice()
+        updateProxyVisibility = { updateCredentialFields(); updateLiveVideoAddressChoice() }
         val formScroll = ScrollView(activity).apply {
             isFillViewport = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -5341,9 +6955,12 @@ internal class NativeOpahController(
         lateinit var test: TextView
         lateinit var connect: TextView
         fun submit(testOnly: Boolean) {
-            submission?.submit(testOnly) { result ->
+            submission?.submit(testOnly) submitJob@ { result ->
                 val arguments = fields.map { it.text.toString() }
-                if (testOnly) {
+                val proxyCredentials = runCatching(proxy::credentials).getOrElse { result(Result.failure(it)); return@submitJob null }
+                if (proxyCredentials != null) {
+                    viewModel.submitProxyConnection(arguments[0], arguments[1], arguments[2], proxyCredentials, testOnly, result)
+                } else if (testOnly) {
                     viewModel.testConnection(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4], withoutSignIn(), result)
                 } else {
                     viewModel.connect(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4], withoutSignIn(), result)
@@ -5356,6 +6973,7 @@ internal class NativeOpahController(
         submission = ConnectionFormSubmission(
             onStatus = { busy, message ->
                 if (busy) lastAction = dialog.currentFocus
+                proxy.setBusy(busy)
                 fields.forEach { field -> field.isEnabled = !busy }
                 listOf(accessChoice, liveVideoChoice, test, connect).forEach { control ->
                     control.isEnabled = !busy
@@ -5826,6 +7444,7 @@ internal class NativeOpahController(
     }.joinToString(" • ").ifBlank { "All cameras" }
 
     private fun ActivitySearchFilters.activeFilterCount(): Int = listOfNotNull(
+        scope.takeUnless { it == EventSearchScope.IMAGES },
         cameraName,
         label,
         subLabel,
@@ -5835,6 +7454,7 @@ internal class NativeOpahController(
     ).size
 
     private fun ActivitySearchFilters.summary(state: Phase0UiState): String = buildList {
+        scope.takeUnless { it == EventSearchScope.IMAGES }?.let { add(it.label) }
         cameraName?.let { add(cameraDisplayName(it, state)) }
         label?.let { add(it.humanize()) }
         subLabel?.let { add(it.humanize()) }

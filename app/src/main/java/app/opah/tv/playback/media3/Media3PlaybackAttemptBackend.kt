@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.ExoTimeoutException
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -453,7 +454,7 @@ internal class Media3PlaybackAttemptBackend(
             )
             owned = created
             if (mse != null) onAlternativeTransferred()
-            installListeners(created)
+            installListeners(created, candidate.audioMode == AudioMode.WITH_AUDIO)
             check(
                 progressEvidence.attachVideoOutput(
                     request.attempt.id,
@@ -462,6 +463,7 @@ internal class Media3PlaybackAttemptBackend(
             ) { "Video output attachment did not match the playback attempt" }
             outputAttachment.target.attach(
                 player = player,
+                attemptId = request.attempt.id,
                 outputGeneration = outputAttachment.generation,
             )
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -539,17 +541,47 @@ internal class Media3PlaybackAttemptBackend(
         )
     }
 
-    private fun installListeners(owned: OwnedMedia3Attempt) {
+    private fun installListeners(owned: OwnedMedia3Attempt, expectsAudio: Boolean) {
         val player = owned.player
         player.addListener(
             object : Player.Listener {
                 override fun onTracksChanged(tracks: Tracks) {
+                    if (owned.alternative == null && tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+                        owned.progressEvidence.recordRtspVideoTrackSelected(
+                            requestedAttemptId = owned.attemptId,
+                            outputGeneration = owned.outputAttachment.generation,
+                        )
+                    }
                     if (!tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) {
                         owned.progressEvidence.resetAudioPath(owned.attemptId)
                     }
                 }
 
+                override fun onRenderedFirstFrame() {
+                    if (owned.alternative != null || !expectsAudio) return
+                    val tracks = player.currentTracks
+                    // A rendered RTSP frame confirms negotiation is complete. When the stream
+                    // supplied no audio track, waiting for an audio sample cannot succeed.
+                    if (tracks.isTypeSelected(C.TRACK_TYPE_VIDEO) && !tracks.containsType(C.TRACK_TYPE_AUDIO)) {
+                        owned.failureSignals.emit(
+                            ClassifiedPlaybackFailure(
+                                category = FailureCategory.AUDIO_RENDERER,
+                                phase = FailurePhase.STABLE_DWELL_PROBE,
+                                diagnosticCode = PlaybackDiagnosticCode.AUDIO_PROGRESS_MISSING,
+                            ),
+                        )
+                    }
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
+                    val timeout = error.cause as? ExoTimeoutException
+                    if (error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT &&
+                        timeout?.timeoutOperation == ExoTimeoutException.TIMEOUT_OPERATION_RELEASE
+                    ) {
+                        // Media3 reports release timeouts to listeners, then returns normally.
+                        owned.releaseProgress.recordPlayerReleaseTimeout()
+                        return
+                    }
                     val evidence = Media3PlaybackFailureEvidenceExtractor.extract(
                         player = player,
                         error = error,
@@ -671,6 +703,8 @@ internal class Media3PlaybackAttemptBackend(
                 try { owned.player.release() } finally { owned.alternative?.close() }
                 true
             },
+            // This backend leaves Media3 on its default, dedicated playback thread.
+            playbackThreadStopped = { !owned.player.playbackLooper.thread.isAlive },
             releaseRegistryAttachment = {
                 videoOutputs.release(owned.outputAttachment)
             },
@@ -826,7 +860,7 @@ internal class Media3RenderedFrameProgressProbe(
                     ?.renderedOutputBufferCount
             }.getOrNull()
             renderedCount?.let(counter::observe)?.takeIf { it > 0 }?.let { renderedFrames ->
-                progressEvidence.recordProcessedVideoFrameBatch(
+                progressEvidence.recordRenderedVideoFrameBatch(
                     requestedAttemptId = attemptId,
                     frameCount = renderedFrames,
                     outputGeneration = outputGeneration,
@@ -871,14 +905,28 @@ internal class Media3ReleaseProgress {
     private var outputHidden = false
     private var playerReleased = false
     private var registryAttachmentReleased = false
+    private var playerReleaseTimedOut = false
+
+    fun recordPlayerReleaseTimeout() {
+        playerReleaseTimedOut = true
+    }
 
     fun advance(
         hideOutput: () -> Boolean,
         releasePlayer: () -> Boolean,
+        playbackThreadStopped: () -> Boolean,
         releaseRegistryAttachment: () -> Boolean,
     ): Boolean {
         if (!outputHidden) outputHidden = safeCleanupStep(hideOutput)
-        if (!playerReleased) playerReleased = safeCleanupStep(releasePlayer)
+        if (!playerReleased) {
+            // Calling release again after a Media3 timeout returns without waiting for the
+            // original cleanup. Retain ownership until its dedicated thread actually exits.
+            playerReleased = if (playerReleaseTimedOut) {
+                safeCleanupStep(playbackThreadStopped)
+            } else {
+                safeCleanupStep(releasePlayer) && !playerReleaseTimedOut
+            }
+        }
         if (outputHidden && playerReleased && !registryAttachmentReleased) {
             registryAttachmentReleased = safeCleanupStep(releaseRegistryAttachment)
         }

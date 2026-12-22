@@ -1,5 +1,5 @@
-# Project-specific R8 rules belong here. The current dependencies publish their
-# consumer rules, and Kotlin serialization generates adapters without reflection.
+# The Android WebRTC AAR loads its Java entry points and callbacks by name from JNI.
+-keep class org.webrtc.** { *; }
 
 # Missing RTSP setup checks use these pinned parser frames as allowlisted evidence.
 # Keep their names and bodies so optimization cannot erase or rename that evidence.

@@ -10,6 +10,7 @@ internal data class PrivacySessionEvidence(
     val authenticated: Boolean,
     val authorizationFreshness: AuthorizationFreshness,
     val allowedCameraIds: Set<String>,
+    val account: String? = null,
 )
 
 internal sealed interface PrivacyRepositoryState {
@@ -20,7 +21,11 @@ internal sealed interface PrivacyRepositoryState {
         val pinConfigured: Boolean,
         val protectedScopes: Set<PinScope>,
         val pinRecordCorrupt: Boolean,
-    ) : PrivacyRepositoryState
+    ) : PrivacyRepositoryState {
+        val effectiveScopes: Set<PinScope>
+            get() = if (pinConfigured && policy.guestModeActive) protectedScopes + PinScope.EXIT_GUEST_MODE
+                else protectedScopes
+    }
 
     data class Unavailable(val epoch: Long) : PrivacyRepositoryState
 }
@@ -54,20 +59,25 @@ internal class PrivacyRepository(
             is PrivacyPolicyStoreRead.Available -> stored.policy
             PrivacyPolicyStoreRead.Corrupt -> return@withLock publishUnavailable(1L)
         }
-        val currentPolicy = if (
-            policy.guestModeActive || policy.startInGuestMode || policy.guestModeFrigateModes.isNotEmpty()
-        ) {
+        val currentPolicy = if (policy.formatVersion == 1 || policy.guestModeFrigateModes.isNotEmpty()) {
             policy.nextEpoch()?.let { next ->
                 policy.copy(
+                    formatVersion = LocalPrivacyPolicy.CURRENT_FORMAT_VERSION,
                     epoch = next,
                     guestModeActive = false,
                     startInGuestMode = false,
                     guestModeFrigateModes = emptySet(),
+                    guestAccount = null,
+                    guestCameraIds = emptySet(),
                 )
             } ?: return@withLock publishUnavailable(policy.epoch)
+        } else if (policy.startInGuestMode && !policy.guestModeActive) {
+            policy.copy(guestModeActive = true, epoch = policy.nextEpoch()
+                ?: return@withLock publishUnavailable(policy.epoch))
         } else {
             policy
         }
+        if (!currentPolicy.isValid()) return@withLock publishUnavailable(policy.epoch)
         if (currentPolicy !== policy && !policyStore.write(currentPolicy)) {
             return@withLock publishUnavailable(currentPolicy.epoch)
         }
@@ -88,11 +98,14 @@ internal class PrivacyRepository(
                 epoch = policy.epoch,
                 authenticated = session.authenticated,
                 authorizationFreshness = session.authorizationFreshness,
-                allowedCameraIds = session.allowedCameraIds.toSet(),
+                allowedCameraIds = if (policy.guestModeActive) guestCameras(
+                    session.allowedCameraIds, policy.privateCameraIds, policy.guestCameraIds,
+                    policy.guestAccount, session.account,
+                ) else session.allowedCameraIds.toSet(),
                 guestMode = policy.guestModeActive,
                 privateCameraIds = policy.privateCameraIds.toSet(),
                 pinConfigured = current.pinConfigured,
-                protectedScopes = current.protectedScopes.toSet(),
+                protectedScopes = current.effectiveScopes.toSet(),
                 pinUnlockProof = unlockSessions.currentProof(policy.epoch, nowMonotonicMillis),
                 ownerRecognitionDisclosure = policy.ownerRecognitionDisclosure,
                 guestRecognitionDisclosure = policy.guestRecognitionDisclosure,
@@ -103,7 +116,37 @@ internal class PrivacyRepository(
     }
 
     suspend fun setPrivateCameras(cameraIds: Set<String>): PrivacyPolicyMutationResult =
-        mutate(preserveUnlockSession = true) { it.copy(privateCameraIds = cameraIds.toSet()) }
+        mutate(preserveUnlockSession = true) {
+            if (it.guestModeActive) null
+            else it.copy(privateCameraIds = cameraIds.toSet(), guestCameraIds = it.guestCameraIds - cameraIds)
+        }
+
+    suspend fun configureGuest(
+        session: PrivacySessionEvidence,
+        cameras: Set<String>,
+        atStartup: Boolean,
+        start: Boolean,
+        now: () -> Long,
+    ): PrivacyPolicyMutationResult = mutate(preserveUnlockSession = true, exitOnly = start) { policy ->
+        val ready = mutableState.value as? PrivacyRepositoryState.Ready ?: return@mutate null
+        if (!ready.pinConfigured || ready.pinRecordCorrupt || policy.guestModeActive ||
+            unlockSessions.currentProof(policy.epoch, now()) == null || session.account == null ||
+            !session.authenticated || session.authorizationFreshness != AuthorizationFreshness.FRESH ||
+            !session.allowedCameraIds.containsAll(cameras) || cameras.any(policy.privateCameraIds::contains) ||
+            ((start || atStartup) && cameras.isEmpty())
+        ) return@mutate null
+        policy.copy(guestCameraIds = cameras.toSet(), guestAccount = session.account,
+            startInGuestMode = atStartup, guestModeActive = start)
+    }
+
+    suspend fun leaveGuest(verifiedEpoch: Long?, now: () -> Long): PrivacyPolicyMutationResult =
+        mutate { policy ->
+            val ready = mutableState.value as? PrivacyRepositoryState.Ready ?: return@mutate null
+            if (!policy.guestModeActive || ready.pinRecordCorrupt) return@mutate null
+            if (ready.pinConfigured && verifiedEpoch != policy.epoch &&
+                unlockSessions.currentProof(policy.epoch, now()) == null) return@mutate null
+            policy.copy(guestModeActive = false)
+        }
 
     suspend fun setDisclosurePolicy(
         ownerRecognition: RecognitionDisclosure,
@@ -164,6 +207,8 @@ internal class PrivacyRepository(
         val updatedPolicy = current.policy.copy(
             epoch = nextEpoch,
             guestModeActive = false,
+            guestCameraIds = emptySet(),
+            guestAccount = null,
             startInGuestMode = false,
             guestModeFrigateModes = emptySet(),
         )
@@ -179,11 +224,12 @@ internal class PrivacyRepository(
     private suspend fun mutate(
         forceEpochAdvance: Boolean = false,
         preserveUnlockSession: Boolean = false,
-        transform: (LocalPrivacyPolicy) -> LocalPrivacyPolicy,
+        exitOnly: Boolean = false,
+        transform: (LocalPrivacyPolicy) -> LocalPrivacyPolicy?,
     ): PrivacyPolicyMutationResult = mutationMutex.withLock {
         val current = mutableState.value as? PrivacyRepositoryState.Ready
             ?: return@withLock PrivacyPolicyMutationResult.Unavailable
-        val transformed = transform(current.policy)
+        val transformed = transform(current.policy) ?: return@withLock PrivacyPolicyMutationResult.Rejected
         if (!transformed.isValid()) return@withLock PrivacyPolicyMutationResult.Rejected
         if (!forceEpochAdvance && transformed == current.policy) {
             return@withLock PrivacyPolicyMutationResult.Unchanged(current.policy.epoch)
@@ -196,7 +242,7 @@ internal class PrivacyRepository(
             return@withLock publishUnavailableResult(nextEpoch)
         }
         if (preserveUnlockSession) {
-            unlockSessions.advancePrivacyEpoch(current.policy.epoch, nextEpoch)
+            unlockSessions.advancePrivacyEpoch(current.policy.epoch, nextEpoch, exitOnly)
         } else {
             unlockSessions.relock(PinRelockReason.PRIVACY_EPOCH_CHANGED)
         }

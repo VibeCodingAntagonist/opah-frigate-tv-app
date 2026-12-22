@@ -1,6 +1,6 @@
 # Compatibility and troubleshooting
 
-**Opah 0.7.4** · [Tested versions](#tested-versions) · [Report a problem](#report-a-compatibility-problem) · [Back to Opah](../README.md)
+**Opah 0.8.0** · [Tested versions](#tested-versions) · [Report a problem](#report-a-compatibility-problem) · [Back to Opah](../README.md)
 
 **A preview works, but live video won’t start?** Run [Check camera compatibility](#camera-video-formats)
 on one camera first. A preview is a still picture. Standard live video uses
@@ -48,7 +48,7 @@ If it still won’t play, use the message on the TV to pick the next step.
 | What happens | What to try |
 | --- | --- |
 | The camera didn’t provide setup information | Choose **Try another connection** if offered, or [start it from Cameras](#another-live-connection). Changing the sound setting can’t supply missing video information. |
-| **This stream is too large for the TV to play** | Select **Choose another stream** if offered. Pick a lower resolution. If there’s only one stream, ask whoever manages Frigate whether they can add a smaller one. |
+| **This stream is too large for the TV to play** | Select **Video stream** if offered. Pick a lower resolution. If there’s only one stream, ask whoever manages Frigate whether they can add a smaller one. |
 | Video stays on **Preparing** | Run the check with **Reliable connection**, then **Reliable video only** if needed. If only the second works, the camera’s audio may be part of the problem. |
 | Video starts but freezes or stutters | Try **Settings → Cameras & playback → Default live quality → Low bandwidth**. This changes the default for other cameras too. Restore your previous setting after the comparison. |
 
@@ -101,7 +101,7 @@ watch it. Earlier releases and prereleases don’t offer this path. Use a signed
 `https://` address with a certificate the TV trusts. See [network setup](#network-setup)
 for existing private connections.
 
-**The option appears but fails.** Select **Try again**, **Choose another stream**
+**The option appears but fails.** Select **Try again**, **Video stream**
 or **Choose another connection → Standard connection** when offered. If you
 use a reverse proxy, check that it passes Frigate’s live video WebSocket.
 The web page can load even when that route is blocked. A redirect or a
@@ -179,6 +179,11 @@ has a recording for that camera and time.
   replay ends, Opah returns to live video.
 - During recorded playback, focus the timeline and press **Left** or **Right**
   to move 10 seconds. **Back** returns to the Activity list with your filters.
+- On a supported Frigate 0.18 server, choose **Switch camera at this time** to
+  compare footage. If that camera has a gap, you can stay on the current camera
+  or choose **Play next recording**. **Share time** creates a Frigate link
+  that requires access to the camera. **Export range** saves the selected
+  footage to Frigate.
 - **Next activity** follows the list or queue you opened. It skips missing
   recordings and stops at the end. **Highlights** looks back up to 24 hours
   the first time and up to seven days after that.
@@ -308,17 +313,18 @@ stays private, even for a `.local` name. [Privacy and security](security-model.m
 
 ## Tested versions
 
-| Your setup | What to expect in Opah 0.7.4 |
+| Your setup | What to expect in Opah 0.8.0 |
 | --- | --- |
 | Android TV or Google TV | Android 7.0 or newer. The main test device was a 2024 onn. 4K Pro running Android 14. |
 | Frigate 0.17.2 | Tested stable release. [Some actions](#clips-and-incidents) require 0.18. Other 0.17 builds are unverified. |
 | Frigate 0.18.2 (`cfa08c5`) | Tested sign-in, camera discovery, live and recorded video, visual search and live updates for permitted cameras. |
+| Frigate 0.18.0 and 0.18.4 | Individual release checks covered native Explore save on 0.18.0 and History, exports, authenticated proxy sign-in and chat on 0.18.4. Available features depend on your account and server configuration. |
 | Other compatible 0.18 builds | Browsing and live updates can work without an exact build match. Individual features still depend on configuration and permissions. |
 
 Opah 0.7.0 could miss TV alerts and automatic Monitor updates on Frigate
 0.18.2. [Update Opah](installation.md#update-opah) if you still use that
 combination. The fix shipped in 0.7.1. Other Frigate version families are
-unsupported by Opah 0.7.4.
+unsupported by Opah 0.8.0.
 
 <details>
 <summary><strong>What has been checked on a TV?</strong></summary>

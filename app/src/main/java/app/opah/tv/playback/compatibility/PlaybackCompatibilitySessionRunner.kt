@@ -385,6 +385,17 @@ sealed interface PlaybackAttemptSignal {
         override val attemptId: PlaybackAttemptId,
         override val elapsedMillis: Long,
         val decoderEvidence: PlaybackDecoderEvidence = PlaybackDecoderEvidence.UNKNOWN,
+        val rtspFirstFrameLeadMillis: Long = 0,
+    ) : PlaybackAttemptSignal {
+        init {
+            require(elapsedMillis >= 0)
+            require(rtspFirstFrameLeadMillis >= 0)
+        }
+    }
+
+    data class RtspVideoTrackSelected(
+        override val attemptId: PlaybackAttemptId,
+        override val elapsedMillis: Long,
     ) : PlaybackAttemptSignal {
         init {
             require(elapsedMillis >= 0)
@@ -576,6 +587,7 @@ data class PlaybackCompatibilitySessionSnapshot(
     val snapshotPresentationActive: Boolean,
     val lastContentAuthorization: PlaybackExecutionAuthorization?,
     val cleanupHandedOff: Boolean,
+    val recentFailures: List<PlaybackAttemptDiagnostic> = emptyList(),
 )
 
 /**
@@ -624,6 +636,7 @@ class PlaybackCompatibilitySessionRunner(
     private var lastContentAuthorization: PlaybackExecutionAuthorization? = null
     private var appliedExternalCancellation: ExternalCancellation? = null
     private var cleanupHandedOff: Boolean = false
+    private var recentFailures = emptyList<PlaybackAttemptDiagnostic>()
     private val mutableSnapshots = MutableStateFlow(snapshotUnsafe())
 
     /**
@@ -790,6 +803,9 @@ class PlaybackCompatibilitySessionRunner(
             cancelSatisfiedDeadline(event)
             val transition = reducer.reduce(state, event)
             state = transition.state
+            transition.attemptDiagnostic?.let { diagnostic ->
+                recentFailures = (recentFailures + diagnostic).takeLast(6)
+            }
             callbackMailbox.acceptOnly(state.correlatedAttemptId())
             val generatedEvents = ArrayList<PlaybackEvent>()
             transition.commands.forEach { command ->
@@ -805,6 +821,17 @@ class PlaybackCompatibilitySessionRunner(
 
     private suspend fun execute(command: PlaybackCommand): List<PlaybackEvent> = when (command) {
         is PlaybackCommand.StartAttempt -> executeStart(command)
+
+        is PlaybackCommand.AwaitFirstFrame -> {
+            val scheduled = schedule(
+                command.attemptId,
+                PlaybackDeadlineKind.FIRST_FRAME,
+                command.notBeforeElapsedMillis,
+            )
+            if (scheduled) emptyList() else listOf(
+                PlaybackEvent.AttemptFailed(command.attemptId, unknownStartFailure(), now()),
+            )
+        }
 
         is PlaybackCommand.AwaitStableDwell -> {
             val scheduled = schedule(
@@ -1256,16 +1283,22 @@ class PlaybackCompatibilitySessionRunner(
             is PlaybackEvent.FirstFrame -> cancelDeadline(
                 PlaybackDeadlineKey(event.attemptId, PlaybackDeadlineKind.FIRST_FRAME),
             )
-            is PlaybackEvent.ProbeDeadlineReached -> cancelDeadline(
-                PlaybackDeadlineKey(
-                    event.attemptId,
-                    when (event.phase) {
-                        ProbePhase.FIRST_FRAME -> PlaybackDeadlineKind.FIRST_FRAME
-                        ProbePhase.STABLE_DWELL -> PlaybackDeadlineKind.STABLE_DWELL
-                        ProbePhase.TOTAL_BUDGET -> PlaybackDeadlineKind.TOTAL_BUDGET
-                    },
-                ),
-            )
+            is PlaybackEvent.ProbeDeadlineReached -> {
+                val current = (state as? PlaybackCompatibilityState.Attempting)?.attempt
+                if (event.phase == ProbePhase.FIRST_FRAME && current != null && current.id == event.attemptId &&
+                    event.elapsedMillis < current.firstFrameDeadlineElapsedMillis
+                ) return
+                cancelDeadline(
+                    PlaybackDeadlineKey(
+                        event.attemptId,
+                        when (event.phase) {
+                            ProbePhase.FIRST_FRAME -> PlaybackDeadlineKind.FIRST_FRAME
+                            ProbePhase.STABLE_DWELL -> PlaybackDeadlineKind.STABLE_DWELL
+                            ProbePhase.TOTAL_BUDGET -> PlaybackDeadlineKind.TOTAL_BUDGET
+                        },
+                    ),
+                )
+            }
             is PlaybackEvent.ReleaseDeadlineReached -> cancelDeadline(
                 PlaybackDeadlineKey(event.attemptId, PlaybackDeadlineKind.RELEASE),
             )
@@ -1618,6 +1651,7 @@ class PlaybackCompatibilitySessionRunner(
             is PlaybackEvent.Begin -> copy(elapsedMillis = adjusted)
             is PlaybackEvent.SnapshotPresentationCompleted -> copy(elapsedMillis = adjusted)
             is PlaybackEvent.FirstFrame -> copy(elapsedMillis = adjusted)
+            is PlaybackEvent.RtspVideoTrackSelected -> copy(elapsedMillis = adjusted)
             is PlaybackEvent.VideoProgress -> copy(elapsedMillis = adjusted)
             is PlaybackEvent.AudioProgress -> copy(elapsedMillis = adjusted)
             is PlaybackEvent.AttemptFailed -> copy(elapsedMillis = adjusted)
@@ -1670,6 +1704,7 @@ class PlaybackCompatibilitySessionRunner(
             snapshotPresentationActive = activeSnapshotPresentation != null,
             lastContentAuthorization = lastContentAuthorization,
             cleanupHandedOff = cleanupHandedOff,
+            recentFailures = recentFailures,
         )
 
     private fun publishSnapshot() {
@@ -1696,6 +1731,11 @@ class PlaybackCompatibilitySessionRunner(
             attemptId,
             elapsedMillis,
             decoderEvidence,
+            rtspFirstFrameLeadMillis,
+        )
+        is PlaybackAttemptSignal.RtspVideoTrackSelected -> PlaybackEvent.RtspVideoTrackSelected(
+            attemptId,
+            elapsedMillis,
         )
         is PlaybackAttemptSignal.VideoProgress -> PlaybackEvent.VideoProgress(
             attemptId,
@@ -1817,6 +1857,9 @@ class PlaybackCompatibilitySessionRunner(
                     if (event.sequence > existing.sequence) event else existing
                 existing is PlaybackEvent.AudioProgress && event is PlaybackEvent.AudioProgress ->
                     if (event.sequence > existing.sequence) event else existing
+                existing is PlaybackEvent.ProbeDeadlineReached && event is PlaybackEvent.ProbeDeadlineReached &&
+                    event.phase == ProbePhase.FIRST_FRAME ->
+                    if (event.elapsedMillis > existing.elapsedMillis) event else existing
                 existing != null -> existing
                 else -> event
             }
@@ -1852,6 +1895,7 @@ class PlaybackCompatibilitySessionRunner(
 
         private fun PlaybackEvent.callbackKind(): CallbackKind = when (this) {
             is PlaybackEvent.FirstFrame -> CallbackKind.FIRST_FRAME
+            is PlaybackEvent.RtspVideoTrackSelected -> CallbackKind.RTSP_VIDEO_TRACK_SELECTED
             is PlaybackEvent.VideoProgress -> CallbackKind.VIDEO_PROGRESS
             is PlaybackEvent.AudioProgress -> CallbackKind.AUDIO_PROGRESS
             is PlaybackEvent.AttemptFailed -> CallbackKind.ATTEMPT_FAILED
@@ -1883,6 +1927,7 @@ class PlaybackCompatibilitySessionRunner(
 
     private enum class CallbackKind {
         FIRST_FRAME,
+        RTSP_VIDEO_TRACK_SELECTED,
         VIDEO_PROGRESS,
         AUDIO_PROGRESS,
         ATTEMPT_FAILED,

@@ -121,10 +121,14 @@ internal class HomeAssistantConnection(
     }
     fun showImages(): Boolean = readSession()?.showImages == true
     fun allowActions(): Boolean = readSession()?.allowActions == true
+    fun allowClips(): Boolean = readSession()?.allowClips == true
+    fun speech(): HomeAssistantSpeech = readSession()?.speech ?: HomeAssistantSpeech.OFF
 
-    suspend fun setRichNotifications(images: Boolean? = null, actions: Boolean? = null) = mutation.withLock {
+    suspend fun setRichNotifications(images: Boolean? = null, actions: Boolean? = null, clips: Boolean? = null,
+        speech: HomeAssistantSpeech? = null) = mutation.withLock {
         val session = readSession() ?: return@withLock
-        saveSession(session.copy(showImages = images ?: session.showImages, allowActions = actions ?: session.allowActions))
+        saveSession(session.copy(showImages = images ?: session.showImages, allowActions = actions ?: session.allowActions,
+            allowClips = clips ?: session.allowClips, speech = speech ?: session.speech))
         notifications.clearAll()
     }
 

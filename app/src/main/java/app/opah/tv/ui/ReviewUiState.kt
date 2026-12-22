@@ -1,5 +1,6 @@
 package app.opah.tv.ui
 
+import app.opah.tv.data.FrigateVersionPolicy
 import app.opah.tv.data.model.ReviewItem
 import app.opah.tv.data.model.ReviewCounts
 import app.opah.tv.data.model.ReviewSearchQuery
@@ -280,12 +281,20 @@ internal fun ReviewFilters.toSearchQuery(
     nowSeconds: Double,
     beforeSeconds: Double = nowSeconds,
     limit: Int = REVIEW_PAGE_SIZE,
+    frigateVersion: String? = null,
 ): ReviewSearchQuery {
     val requestedCameras = camera?.let(::setOf) ?: allowedCameras
+    // Frigate 0.18.0 only matches exact object labels. Later patches include verified objects.
+    val queryLabel = label?.let {
+        val version = frigateVersion?.let(FrigateVersionPolicy()::evaluate)
+        if (version?.major == 0 && version.minor == 18 && version.patch == 0 &&
+            it.isNotBlank() && it != "all" && !it.endsWith("-verified") && ',' !in it
+        ) "$it,$it-verified" else it
+    }
     return ReviewSearchQuery(
         cameras = requestedCameras.intersect(allowedCameras),
         severity = severity,
-        label = label,
+        label = queryLabel,
         zone = zone,
         reviewed = reviewStatus.apiValue,
         after = (nowSeconds - timeRange.seconds).coerceAtLeast(0.0),

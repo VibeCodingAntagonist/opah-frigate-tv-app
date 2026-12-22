@@ -32,6 +32,7 @@ internal interface NativeSetupForm {
 @SuppressLint("SetTextI18n")
 internal class NativeFrigateSetup(context: Context, initial: ConnectionProfile?,
     private val canManage: () -> Boolean,
+    private val submitProxy: ((Boolean, List<String>, app.opah.tv.data.network.ProxyCredentials, (Result<String>) -> Unit) -> Job?)? = null,
     private val submit: (Boolean, List<String>, Boolean, (Result<String>) -> Unit) -> Job?,
 ) : NativeSetupForm {
     private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(context.dp(8), 0, context.dp(8), 0) }
@@ -45,14 +46,17 @@ internal class NativeFrigateSetup(context: Context, initial: ConnectionProfile?,
     private var useNoSignIn = initial?.withoutSignIn == true
     private val isInternalPort: Boolean
         get() = ConnectionProfileFactory.targetsDefaultInternalPort(fields[0].text.toString())
-    private val withoutSignIn: Boolean get() = isInternalPort || useNoSignIn
+    private val withoutSignIn: Boolean get() = !proxy.selected && (isInternalPort || useNoSignIn)
+    private var updateProxy: () -> Unit = {}
+    private val proxy = NativeProxySignIn(context, initial?.proxyId != null, { updateProxy() })
     private val feedback = TextView(context).apply { textSize = 14f; setTextColor(NativeTheme.palette.text); tag = "setup:frigate:feedback" }
     private val submission = ConnectionFormSubmission(onStatus = { working, message ->
         busy = working
+        proxy.setBusy(working)
         fields.forEachIndexed { index, field -> field.isEnabled = !working && !(withoutSignIn && index in 1..2) }
         controls.forEach { it.isEnabled = !working }
         feedback.text = message.trimEnd('.')
-    }, onConnected = { connected = true; fields[2].text?.clear(); fields.forEach { it.isEnabled = false }; controls.forEach { it.isEnabled = false }
+    }, onConnected = { connected = true; fields[2].text?.clear(); proxy.clearSecrets(); proxy.setBusy(true); fields.forEach { it.isEnabled = false }; controls.forEach { it.isEnabled = false }
         feedback.text = "Connected — this connection is saved" })
 
     init {
@@ -84,8 +88,10 @@ internal class NativeFrigateSetup(context: Context, initial: ConnectionProfile?,
         val notice = label(context.getString(R.string.frigate_without_sign_in_warning))
         lateinit var accessChoice: Button
         lateinit var saveConnection: Button
+        lateinit var liveOptions: Button
+        val advanced = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         fun updateAccess() {
-            accessChoice.isVisible = !isInternalPort
+            accessChoice.isVisible = !isInternalPort && !proxy.selected
             accessChoice.setText(if (useNoSignIn) R.string.frigate_connect_without_sign_in_on
                 else R.string.frigate_connect_without_sign_in_off)
             notice.isVisible = withoutSignIn
@@ -93,18 +99,22 @@ internal class NativeFrigateSetup(context: Context, initial: ConnectionProfile?,
             fields[1].isEnabled = !withoutSignIn && !busy
             fields[2].isEnabled = !withoutSignIn && !busy
             if (withoutSignIn) fields[2].text?.clear()
-            saveConnection.text = if (withoutSignIn) "Connect and save" else "Sign in and save"
+            fields[1].hint = if (proxy.selected) "Frigate username, if required" else "Your Frigate account"
+            fields[2].hint = if (proxy.selected) "Frigate password, if required" else "Your Frigate password"
+            liveOptions.isVisible = !proxy.selected
+            if (proxy.selected) advanced.isVisible = false
+            saveConnection.text = if (withoutSignIn || proxy.selected) "Connect and save" else "Sign in and save"
         }
         accessChoice = button(context.getString(R.string.frigate_connect_without_sign_in_off)) {
             useNoSignIn = !useNoSignIn
             updateAccess()
         }.apply { tag = "setup:frigate:without-sign-in" }
+        if (submitProxy != null) column.addView(proxy.view)
         column.addView(notice)
         field("Username", initial?.takeUnless { it.withoutSignIn }?.username.orEmpty(), "Your Frigate account", parent = credentials)
         field("Password", "", "Your Frigate password", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, credentials)
         column.addView(credentials)
-        val advanced = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        button("Advanced live video options") { advanced.isVisible = !advanced.isVisible }.tag = "setup:frigate:advanced"
+        liveOptions = button("Advanced live video options") { advanced.isVisible = !advanced.isVisible }.apply { tag = "setup:frigate:advanced" }
         field("Live video host", initial?.rtspHostOverride.orEmpty(), "Use the Frigate host", parent = advanced)
         field("Live video port", (initial?.rtspPort ?: 8554).toString(), "8554", InputType.TYPE_CLASS_NUMBER, advanced)
         column.addView(advanced)
@@ -115,12 +125,18 @@ internal class NativeFrigateSetup(context: Context, initial: ConnectionProfile?,
             useNoSignIn = false
             updateAccess()
         }
+        updateProxy = ::updateAccess
         updateAccess()
     }
     private fun run(test: Boolean) {
         if (connected) return
-        submission.submit(test) { callback -> submit(test, fields.map { it.text.toString() }, withoutSignIn, callback) }
+        submission.submit(test) submitJob@ { callback ->
+            val values = fields.map { it.text.toString() }
+            val credentials = runCatching(proxy::credentials).getOrElse { callback(Result.failure(it)); return@submitJob null }
+            if (credentials != null && submitProxy != null) submitProxy.invoke(test, values, credentials, callback)
+            else submit(test, values, withoutSignIn, callback)
+        }
     }
     override fun hide() { submission.cancelPending() }
-    override fun close() { closed = true; submission.close(); fields[2].text?.clear() }
+    override fun close() { closed = true; submission.close(); fields[2].text?.clear(); proxy.clearSecrets() }
 }

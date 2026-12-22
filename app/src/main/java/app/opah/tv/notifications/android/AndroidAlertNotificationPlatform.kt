@@ -75,10 +75,11 @@ class AndroidAlertNotificationPlatform internal constructor(
     private val pause: app.opah.tv.notifications.NotificationPauseGate = app.opah.tv.notifications.NotificationPauseGate.NONE,
     private val inlinePreviewAllowed: (AlertNotificationPost) -> Boolean = { false },
     private val inlinePreview: (AlertNotificationPost, Bitmap?, AppSettings, Long, () -> Unit) -> Unit = { _, picture, _, _, _ -> picture?.recycle() },
+    clientForProfile: (ConnectionProfile) -> OkHttpClient = { client },
 ) : AlertNotificationPlatform {
     private val appContext = context.applicationContext
     private val notifications = NotificationManagerCompat.from(appContext)
-    private val thumbnails = AndroidNotificationThumbnailStore(client, profile)
+    private val thumbnails = AndroidNotificationThumbnailStore(client, profile, clientForProfile = clientForProfile)
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val overlayPublications = ConcurrentHashMap<AndroidNotificationIdentity, OverlayPublication>()
 

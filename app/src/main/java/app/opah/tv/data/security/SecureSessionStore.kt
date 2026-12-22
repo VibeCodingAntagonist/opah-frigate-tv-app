@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -83,6 +84,18 @@ class SecureSessionStore(context: Context) : SavedCredentialStore {
         preferences.edit(commit = true) { clear() }
     }
 
+    @Synchronized
+    internal fun readProxy(id: String): ProxySecrets? = readEncrypted("proxy_$id") {
+        json.decodeFromString<ProxySecrets>(it.decodeToString())
+    }
+
+    @Synchronized
+    internal fun writeProxy(id: String, secrets: ProxySecrets) =
+        writeEncrypted("proxy_$id", json.encodeToString(secrets).encodeToByteArray())
+
+    @Synchronized
+    internal fun clearProxy(id: String) = clearSlot("proxy_$id")
+
     private fun <T> readEncrypted(slot: String, decode: (ByteArray) -> T): T? {
         val encodedIv = preferences.getString(ivKey(slot), null) ?: return null
         val encodedPayload = preferences.getString(payloadKey(slot), null) ?: return null
@@ -106,17 +119,20 @@ class SecureSessionStore(context: Context) : SavedCredentialStore {
         }
     }
 
+    // The caller needs the synchronous commit result to detect a failed credential write.
+    @android.annotation.SuppressLint("UseKtx")
     private fun writeEncrypted(slot: String, cleartext: ByteArray) {
         try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
             cipher.updateAAD(slot.encodeToByteArray())
             val payload = cipher.doFinal(cleartext)
-            preferences.edit(commit = true) {
-                putString(ivKey(slot), Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-                putString(payloadKey(slot), Base64.encodeToString(payload, Base64.NO_WRAP))
-            }
-            payload.fill(0)
+            try {
+                check(preferences.edit()
+                    .putString(ivKey(slot), Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                    .putString(payloadKey(slot), Base64.encodeToString(payload, Base64.NO_WRAP))
+                    .commit()) { "Could not save connection credentials" }
+            } finally { payload.fill(0) }
         } finally {
             cleartext.fill(0)
         }
@@ -165,3 +181,11 @@ class SecureSessionStore(context: Context) : SavedCredentialStore {
         const val LEGACY_KEY_PAYLOAD = "session_payload"
     }
 }
+
+@Serializable
+internal class ProxySecrets(
+    val baseUrl: String,
+    val headers: Map<String, String>,
+    val password: String,
+    val cookies: List<PersistedCookie> = emptyList(),
+)
